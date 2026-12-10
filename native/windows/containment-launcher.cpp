@@ -8,6 +8,7 @@
 
 #include <filesystem>
 #include <cstdio>
+#include <cstring>
 #include <exception>
 #include <iostream>
 #include <stdexcept>
@@ -114,6 +115,19 @@ static void destroy_revoke_probe(size_t ancestor, const char* step) {
   fflush(stderr);
 }
 
+static bool same_access_entries(PACL current, PACL updated) {
+  if (current->AceCount != updated->AceCount) return false;
+  for (DWORD index = 0; index < current->AceCount; ++index) {
+    void* before = nullptr;
+    void* after = nullptr;
+    if (!GetAce(current, index, &before) || !GetAce(updated, index, &after)) return false;
+    const WORD size = static_cast<ACE_HEADER*>(before)->AceSize;
+    if (size != static_cast<ACE_HEADER*>(after)->AceSize ||
+        std::memcmp(before, after, size) != 0) return false;
+  }
+  return true;
+}
+
 static void update_shared_ancestor_traverse(
     const fs::path& path, PSID app_container_sid, ACCESS_MODE mode,
     size_t diagnostic_ancestor = 0) {
@@ -153,7 +167,9 @@ static void update_shared_ancestor_traverse(
     access.Trustee.ptstrName = static_cast<LPWSTR>(app_container_sid);
     probe("acl_build");
     result = SetEntriesInAclW(1, &access, current_dacl, &updated_dacl);
-    if (result == ERROR_SUCCESS) {
+    // Writing even an unchanged DACL can propagate inherited entries through a whole user profile.
+    if (result == ERROR_SUCCESS &&
+        (mode != REVOKE_ACCESS || !same_access_entries(current_dacl, updated_dacl))) {
       probe("security_write");
       result = SetNamedSecurityInfoW(const_cast<LPWSTR>(path.c_str()), SE_FILE_OBJECT,
           DACL_SECURITY_INFORMATION, nullptr, nullptr, updated_dacl, nullptr);
