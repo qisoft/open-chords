@@ -32,7 +32,7 @@ export type AlignmentPack = {
 type Options = {
   stateRoot: string;
   packs: AlignmentPack[];
-  runtime: string;
+  runtime: string | (() => Promise<string | undefined>);
   fetch?: typeof fetch;
   network?: NetworkMode;
 };
@@ -163,7 +163,7 @@ export class ModelStore {
   readonly #root: string;
   readonly #packs: AlignmentPack[];
   readonly #fetch: typeof fetch;
-  readonly #runtime: string;
+  readonly #runtime: Options["runtime"];
   readonly #network: NetworkMode | undefined;
   #controller: AbortController | null = null;
   cancel() {
@@ -290,23 +290,28 @@ export class ModelStore {
     await rm(removed, { recursive: true, force: true });
   }
   async install(id: string) {
-    await assertStoreDirectories(this.#root);
     const pack = this.#packs.find((item) => item.id === id);
     if (!pack) throw new Error("Unsupported alignment pack");
-    if (pack.runtime !== this.#runtime) throw new Error("Compatible alignment runtime unavailable");
-    if (await this.#installed(pack)) return;
-    if (this.#network?.offline) throw new Error("Offline Mode is enabled");
     if (this.#controller) throw new Error("Model installation busy");
     const controller = new AbortController();
     this.#controller = controller;
     const staging = join(this.#root, "staging", randomUUID());
+    let staged = false;
     const timeout = setTimeout(
       () => controller.abort(new Error("Model transfer deadline exceeded")),
       300_000,
     );
     timeout.unref();
     try {
+      await assertStoreDirectories(this.#root);
+      const runtime = typeof this.#runtime === "string" ? this.#runtime : await this.#runtime();
+      controller.signal.throwIfAborted();
+      if (pack.runtime !== runtime) throw new Error("Compatible alignment runtime unavailable");
+      if (await this.#installed(pack)) return;
+      if (this.#network?.offline) throw new Error("Offline Mode is enabled");
+      controller.signal.throwIfAborted();
       await mkdir(staging);
+      staged = true;
       for (const artifact of pack.artifacts) {
         let response = await this.#fetch(artifact.url, {
           credentials: "omit",
@@ -394,7 +399,7 @@ export class ModelStore {
     } finally {
       clearTimeout(timeout);
       this.#controller = null;
-      await rm(staging, { recursive: true, force: true });
+      if (staged) await rm(staging, { recursive: true, force: true });
     }
   }
 }

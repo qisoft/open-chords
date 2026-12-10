@@ -320,18 +320,28 @@ if (
           openExternal: (url) => shell.openExternal(url),
         });
         lyricsDiscovery = await openLyricsDiscovery({ stateRoot, network });
-        recordStartupStage("alignment_runtime");
-        const runtime = await inspectAlignmentRuntime(
-          app.isPackaged
-            ? packagedAlignmentRuntimeRoot(process.resourcesPath)
-            : join(app.getAppPath(), "dist/alignment-runtime/open-chords-alignment"),
-          EXPECTED_ALIGNMENT_MANIFEST_SHA256,
-        );
+        const runtimeRoot = app.isPackaged
+          ? packagedAlignmentRuntimeRoot(process.resourcesPath)
+          : join(app.getAppPath(), "dist/alignment-runtime/open-chords-alignment");
+        let runtimeInspection: ReturnType<typeof inspectAlignmentRuntime> | undefined;
+        function getRuntime() {
+          if (!runtimeInspection) {
+            if (startupDiagnostics) console.info("Alignment runtime inspection started");
+            runtimeInspection = inspectAlignmentRuntime(
+              runtimeRoot,
+              EXPECTED_ALIGNMENT_MANIFEST_SHA256,
+            );
+          }
+          return runtimeInspection;
+        }
         recordStartupStage("model_store");
         modelStore = await openModelStore({
           stateRoot,
           packs: ALIGNMENT_PACKS,
-          runtime: runtime.available ? runtime.id : "unavailable",
+          runtime: async () => {
+            const runtime = await getRuntime();
+            return runtime.available ? runtime.id : undefined;
+          },
           network,
         });
         const localMedia = new LocalMediaService({
@@ -401,9 +411,7 @@ if (
             media: localMedia,
             worker: createContainedAlignmentWorker({
               stateRoot,
-              runtimeRoot: app.isPackaged
-                ? packagedAlignmentRuntimeRoot(process.resourcesPath)
-                : join(app.getAppPath(), "dist/alignment-runtime/open-chords-alignment"),
+              runtimeRoot,
               runtimeManifestHash: EXPECTED_ALIGNMENT_MANIFEST_SHA256,
               containmentRoot: app.isPackaged
                 ? join(process.resourcesPath, "containment")
@@ -462,7 +470,7 @@ if (
           models: {
             store: modelStore,
             network,
-            runtime,
+            getRuntime,
             references: () => projectLibrary.listModelReferences(),
           },
           lyrics: { discovery: lyricsDiscovery, openExternal: (url) => shell.openExternal(url) },

@@ -112,6 +112,35 @@ it("cancels an in-flight transfer and publishes nothing before retry", async () 
   expect(await store.list()).toMatchObject([{ installed: true }]);
 });
 
+it("waits for runtime verification only on install and respects cancellation during the check", async () => {
+  const started = Promise.withResolvers<void>();
+  const verification = Promise.withResolvers<string | undefined>();
+  let checks = 0;
+  let transfers = 0;
+  const store = await openModelStore({
+    stateRoot: await root(),
+    packs: [pack],
+    runtime: () => {
+      checks++;
+      started.resolve();
+      return verification.promise;
+    },
+    fetch: async () => {
+      transfers++;
+      return new Response(bytes);
+    },
+  });
+  await store.list();
+  expect(checks).toBe(0);
+  const installing = store.install(pack.id);
+  await started.promise;
+  store.cancel();
+  verification.resolve(undefined);
+  await expect(installing).rejects.toThrow("cancelled");
+  await expect(store.install(pack.id)).rejects.toThrow("Compatible alignment runtime unavailable");
+  expect(transfers).toBe(0);
+});
+
 it("Offline Mode persists, cancels transfers, and denies model installation", async () => {
   const { openNetworkMode } = await import("../apps/desktop/src/main/network-mode.ts");
   const stateRoot = await root();
@@ -335,13 +364,14 @@ it("exposes only named model operations through the real main gateway", async ()
     store,
     network,
     references: () => library.listModelReferences(),
-    runtime: {
-      id: pack.runtime,
-      available: true,
-      installedBytes: 100,
-      transferBytes: 50,
-      placement: "bundled" as const,
-    },
+    getRuntime: () =>
+      Promise.resolve({
+        id: pack.runtime,
+        available: true,
+        installedBytes: 100,
+        transferBytes: 50,
+        placement: "bundled" as const,
+      }),
   });
   const sender = {
     frameUrl: "open-chords://app/index.html",

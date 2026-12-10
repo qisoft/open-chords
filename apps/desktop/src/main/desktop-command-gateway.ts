@@ -125,7 +125,7 @@ export type DesktopGatewayResult = {
 export type ModelGatewayService = {
   store: ModelStore;
   network: NetworkMode;
-  runtime: ModelRuntimeInfo;
+  getRuntime(): Promise<ModelRuntimeInfo>;
   references(): Array<{
     projectId: string;
     artifacts: Array<{ id: string; version: string; sha256: string }>;
@@ -684,10 +684,7 @@ export class DesktopCommandGateway {
       let removal;
       if (action.type === "cancel") models.store.cancel();
       if (action.type === "set_offline") await models.network.setOffline(action.offline);
-      if (action.type === "install") {
-        if (!models.runtime.available) throw new Error("Runtime unavailable");
-        await models.store.install(action.packId);
-      }
+      if (action.type === "install") await models.store.install(action.packId);
       if (action.type === "preview_removal" || action.type === "remove") {
         removal = models.store.previewRemoval(action.packId, models.references());
         if (action.type === "remove") {
@@ -737,7 +734,7 @@ export class DesktopCommandGateway {
           ...responseEnvelope(command),
           type: "models.result",
           offline: models.network.offline,
-          runtime: models.runtime,
+          runtime: await models.getRuntime(),
           packs,
           ...(removal ? { removal } : {}),
         }),
