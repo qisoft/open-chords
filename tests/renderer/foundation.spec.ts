@@ -36,7 +36,12 @@ test("the primary renderer runs only through the hardened application origin", a
 
   try {
     const page = await application.firstWindow();
-    await expect(page.getByRole("heading", { name: "Open a local recording" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Open a recording" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Open YouTube video" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Choose local recording" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Import Project Archive" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Project recovery" })).toBeHidden();
+    await expect(page.getByTestId("archives.import.adopt-media")).toBeHidden();
     await expect.poll(() => page.evaluate(() => document.readyState)).toBe("complete");
 
     expect(

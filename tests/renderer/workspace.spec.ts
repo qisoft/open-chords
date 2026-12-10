@@ -1111,7 +1111,7 @@ test("practice Play starts at the loop boundary and count-in is cancellable by k
   try {
     const page = await application.firstWindow();
     await expect(page.getByText("Verified local playback", { exact: true })).toBeVisible();
-    await page.getByRole("button", { name: "YouTube source", exact: true }).click();
+    await page.getByRole("button", { name: "Open YouTube video", exact: true }).click();
     const sourceDialog = page.getByRole("dialog", { name: "YouTube source", exact: true });
     await sourceDialog.focus();
     await sourceDialog.press("Space");
@@ -1469,6 +1469,7 @@ test("alignment packs disclose exact EN/RU sizes and share Offline Mode without 
   const application = await launch(userDataDirectory);
   try {
     const page = await application.firstWindow();
+    await page.getByText("Settings", { exact: true }).click();
     await page.getByRole("button", { name: "Alignment packs", exact: true }).click();
     await expect(page.getByRole("heading", { name: "Alignment language packs" })).toBeVisible();
     await expect(

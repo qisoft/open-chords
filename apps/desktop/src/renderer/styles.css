@@ -977,12 +977,24 @@ button:disabled {
   white-space: normal;
 }
 
-.empty-model-tools {
+.start-actions,
+.start-settings > div {
   display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
   gap: 0.75rem;
-  position: absolute;
-  top: 1rem;
-  right: 1rem;
+}
+.start-actions,
+.start-settings {
+  margin-block: 0.75rem;
+}
+.start-settings > summary {
+  cursor: pointer;
+}
+.start-settings > div {
+  margin-top: 0.75rem;
+  max-width: 32rem;
 }
 .model-packs {
   position: fixed;

@@ -71,7 +71,7 @@ export function YouTubeSource({
         if (value) void perform({ type: "status" });
       }}
     >
-      <Dialog.Trigger>YouTube source</Dialog.Trigger>
+      <Dialog.Trigger className="primary-button">Open YouTube video</Dialog.Trigger>
       <Dialog.Portal>
         <Dialog.Backdrop className="model-packs-backdrop" />
         <Dialog.Popup className="model-packs youtube-source">
@@ -79,46 +79,27 @@ export function YouTubeSource({
             <Dialog.Title>YouTube source</Dialog.Title>
             <Dialog.Close>Close controls</Dialog.Close>
           </header>
-          <p>
-            Preview a public video, refresh its metadata, or explicitly acquire an authorized
-            recording. Acquisition verifies media and saves immutable Snapshot provenance. Temporary
-            media is removed; existing Projects stay unchanged.
-          </p>
-          <p>
-            The separate player window stays open when you close these controls. Use Close player to
-            stop playback.
-          </p>
-          <label>
-            YouTube video URL
-            <input
-              value={url}
-              maxLength={4096}
-              onChange={(event) => setUrl(event.target.value)}
-              type="url"
-            />
-          </label>
-          <label>
-            <input
-              type="checkbox"
-              checked={offline}
-              onChange={(event) =>
-                void perform({ type: "set_offline", offline: event.target.checked })
-              }
-            />
-            Offline Mode
-          </label>
-          <div className="youtube-actions">
-            <button
-              disabled={
-                pending ||
-                offline ||
-                !url ||
-                result?.acquisitionJobs.some((job) => job.state === "running")
-              }
-              onClick={() => void perform({ type: "acquire", url })}
-            >
-              Acquire recording
+          <form
+            noValidate
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (!pending && !offline && url.trim()) void perform({ type: "open_player", url });
+            }}
+          >
+            <label>
+              YouTube video URL
+              <input
+                value={url}
+                maxLength={4096}
+                onChange={(event) => setUrl(event.target.value)}
+                type="url"
+              />
+            </label>
+            <button type="submit" disabled={pending || offline || !url.trim()}>
+              Open player
             </button>
+          </form>
+          <div className="youtube-actions">
             {onChooseLocal && (
               <button
                 onClick={() => {
@@ -133,13 +114,7 @@ export function YouTubeSource({
               disabled={pending || offline || !url}
               onClick={() => void perform({ type: "refresh", url })}
             >
-              Refresh Source Metadata
-            </button>
-            <button
-              disabled={pending || offline || !url}
-              onClick={() => void perform({ type: "open_player", url })}
-            >
-              Open player
+              Save video details
             </button>
             <button
               disabled={pending || offline || !url}
@@ -154,37 +129,6 @@ export function YouTubeSource({
             )}
           </div>
           <p role="alert">{message}</p>
-          <section aria-label="Acquisition jobs">
-            <h3>Acquisition history</h3>
-            <p>
-              Public videos only. Sign-in and bot checks stop acquisition; use an authorized local
-              recording if acquisition is unavailable.
-            </p>
-            {result?.acquisitionJobs.map((job) => (
-              <article key={job.id}>
-                <p>
-                  {job.videoId}: {job.state === "running" ? job.stage : job.state}
-                  {"reason" in job ? ` — ${job.reason.replaceAll("_", " ")}` : ""}
-                </p>
-                {job.state === "succeeded" && (
-                  <p>Snapshot provenance saved. Temporary media removed.</p>
-                )}
-                {job.state === "running" && (
-                  <button
-                    onClick={() => void perform({ type: "cancel_acquisition", jobId: job.id })}
-                  >
-                    Cancel acquisition
-                  </button>
-                )}
-              </article>
-            ))}
-            <button
-              disabled={pending}
-              onClick={() => void perform({ type: "clear_acquisition_history" })}
-            >
-              Clear failed acquisition history
-            </button>
-          </section>
           {player && (
             <section aria-label="YouTube playback">
               <output>
@@ -259,21 +203,81 @@ export function YouTubeSource({
               <button onClick={() => void perform({ type: "close_player" })}>Close player</button>
             </section>
           )}
-          <section aria-label="YouTube sources">
-            <h3>Sources and Snapshots</h3>
-            {result?.sources.map((source) => (
-              <article key={source.id}>
-                <h4>{source.title ?? source.videoId}</h4>
-                <p>{source.uploader}</p>
-                <p>{source.snapshots.length} verified Snapshots; media is not retained.</p>
-                <p>Observed {source.observedAt ?? "unknown"}</p>
-                <button onClick={() => setUrl(`https://www.youtube.com/watch?v=${source.videoId}`)}>
-                  Select {source.title ?? source.videoId}
+          {result && result.sources.length > 0 && (
+            <section aria-label="Saved videos">
+              <h3>Saved videos</h3>
+              {result.sources.map((source) => (
+                <article key={source.id}>
+                  <button
+                    disabled={pending || offline}
+                    onClick={() => {
+                      const selectedUrl = `https://www.youtube.com/watch?v=${source.videoId}`;
+                      setUrl(selectedUrl);
+                      void perform({ type: "open_player", url: selectedUrl });
+                    }}
+                  >
+                    Open {source.title ?? source.videoId}
+                  </button>
+                  {source.uploader && <p>{source.uploader}</p>}
+                </article>
+              ))}
+            </section>
+          )}
+          <details>
+            <summary>Recording options</summary>
+            <button
+              disabled={
+                pending ||
+                offline ||
+                !url ||
+                result?.acquisitionJobs.some((job) => job.state === "running")
+              }
+              onClick={() => void perform({ type: "acquire", url })}
+            >
+              Acquire recording
+            </button>
+            {result && result.acquisitionJobs.length > 0 && (
+              <section aria-label="Acquisition jobs">
+                <h3>Recording status</h3>
+                <p>
+                  Public videos only. Sign-in and bot checks stop acquisition; use an authorized
+                  local recording if acquisition is unavailable.
+                </p>
+                {result.acquisitionJobs.map((job) => (
+                  <article key={job.id}>
+                    <p>
+                      {job.videoId}: {job.state === "running" ? job.stage : job.state}
+                      {"reason" in job ? ` — ${job.reason.replaceAll("_", " ")}` : ""}
+                    </p>
+                    {job.state === "succeeded" && <p>Recording verified.</p>}
+                    {job.state === "running" && (
+                      <button
+                        onClick={() => void perform({ type: "cancel_acquisition", jobId: job.id })}
+                      >
+                        Cancel acquisition
+                      </button>
+                    )}
+                  </article>
+                ))}
+                <button
+                  disabled={pending}
+                  onClick={() => void perform({ type: "clear_acquisition_history" })}
+                >
+                  Clear failed acquisition history
                 </button>
-              </article>
-            ))}
-            {result?.sources.length === 0 && <p>No saved Sources yet.</p>}
-          </section>
+              </section>
+            )}
+          </details>
+          <label>
+            <input
+              type="checkbox"
+              checked={offline}
+              onChange={(event) =>
+                void perform({ type: "set_offline", offline: event.target.checked })
+              }
+            />
+            Offline Mode
+          </label>
         </Dialog.Popup>
       </Dialog.Portal>
     </Dialog.Root>

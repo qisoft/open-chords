@@ -8,7 +8,7 @@ import {
   createCommittedProjectStore,
   openFirstCommittedProject,
 } from "./committed-project-store.ts";
-import { ImportArchive } from "./import-archive.tsx";
+import { ImportArchive, ImportArchiveOptions } from "./import-archive.tsx";
 import { ManualUpdates } from "./manual-updates.tsx";
 import { ModelPacks } from "./model-packs.tsx";
 import { ProjectRecovery } from "./project-recovery.tsx";
@@ -37,10 +37,16 @@ function App() {
   );
   const importTool = (
     <ImportArchive
-      adoptOfflineMedia={archiveImport.adoptOfflineMedia}
       message={archiveImport.message}
-      onAdoptOfflineMediaChange={archiveImport.setAdoptOfflineMedia}
       onImport={() => void archiveImport.run()}
+      pending={archiveImport.pending}
+    />
+  );
+
+  const importOptions = (
+    <ImportArchiveOptions
+      adoptOfflineMedia={archiveImport.adoptOfflineMedia}
+      onAdoptOfflineMediaChange={archiveImport.setAdoptOfflineMedia}
       pending={archiveImport.pending}
     />
   );
@@ -109,6 +115,7 @@ function App() {
           libraryTools={
             <>
               {importTool}
+              {importOptions}
               <ProjectRecovery api={api} onOpen={(projectId) => projectStore.open(projectId)} />
               <ManualUpdates api={api} />
             </>
@@ -119,25 +126,30 @@ function App() {
       </>
     );
   return (
-    <>
-      <div className="empty-model-tools">
-        {importTool}
-        <ProjectRecovery api={api} onOpen={(projectId) => projectStore.open(projectId)} />
-        <ManualUpdates api={api} />
-        <ModelPacks api={api} />
+    <EmptyWorkspace
+      busy={busy || committed.kind === "loading"}
+      error={committed.kind === "error" ? committed.message : error}
+      onChoose={() => void chooseLocalRecording()}
+      youtube={
         <YouTubeSource
           api={api}
           {...(!busy && committed.kind !== "loading"
             ? { onChooseLocal: () => void chooseLocalRecording() }
             : {})}
         />
-      </div>
-      <EmptyWorkspace
-        busy={busy || committed.kind === "loading"}
-        error={committed.kind === "error" ? committed.message : error}
-        onChoose={() => void chooseLocalRecording()}
-      />
-    </>
+      }
+    >
+      {importTool}
+      <details className="start-settings">
+        <summary>Settings</summary>
+        <div>
+          {importOptions}
+          <ProjectRecovery api={api} onOpen={(projectId) => projectStore.open(projectId)} />
+          <ManualUpdates api={api} />
+          <ModelPacks api={api} />
+        </div>
+      </details>
+    </EmptyWorkspace>
   );
 }
 

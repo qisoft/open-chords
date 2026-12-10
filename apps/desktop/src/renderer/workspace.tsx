@@ -629,23 +629,29 @@ export function EmptyWorkspace({
   busy,
   error,
   onChoose,
+  youtube,
+  children,
 }: {
   busy: boolean;
   error: string | null;
   onChoose: () => void;
+  youtube?: ReactNode;
+  children?: ReactNode;
 }) {
   return (
     <main className="empty-workspace" aria-labelledby="empty-heading">
       <div className="brand-mark" aria-hidden="true">
         OC
       </div>
-      <p className="eyebrow">Local-first workspace</p>
-      <h1 id="empty-heading">Open a local recording</h1>
-      <p>Select a WAV recording to create a durable Project and verify playback locally.</p>
-      <Button className="primary-button" disabled={busy} onClick={onChoose}>
-        <FolderOpen aria-hidden="true" size={18} />
-        {busy ? "Creating Project…" : "Choose local recording"}
-      </Button>
+      <h1 id="empty-heading">Open a recording</h1>
+      <div className="start-actions">
+        {youtube}
+        <Button className="secondary-button" disabled={busy} onClick={onChoose}>
+          <FolderOpen aria-hidden="true" size={18} />
+          {busy ? "Creating Project…" : "Choose local recording"}
+        </Button>
+      </div>
+      {children}
       {error === null ? null : <p role="alert">{error}</p>}
     </main>
   );
