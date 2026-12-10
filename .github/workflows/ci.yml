@@ -6,10 +6,15 @@ on:
   pull_request:
   push:
     branches:
+      - main
       - feature/implementation-plan
 
 permissions:
   contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   linux-preview-containment:
@@ -36,6 +41,49 @@ jobs:
           set -e
           test "$status" -eq 70
           test "$output" = 'OC_CONTAINMENT_V1 {"error":"cgroup_scope_unverified"}'
+
+  renderer:
+    name: Renderer and source checks (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, windows-2025]
+        include:
+          - os: macos-15
+            profile: darwin-arm64
+          - os: windows-2025
+            profile: windows-server-2025-x64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - name: Activate exact pnpm
+        run: |
+          corepack enable
+          corepack prepare pnpm@10.30.1 --activate
+      - name: Install reviewed dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Check formatting
+        run: pnpm format:check
+      - name: Lint with type information
+        run: pnpm lint
+      - name: Check strict TypeScript projects
+        run: pnpm typecheck
+      - name: Run isolated renderer smoke test
+        run: pnpm test:renderer
+      - name: Measure representative workspace fixtures
+        env:
+          OPEN_CHORDS_PROFILE_WORKSPACE: "1"
+        run: pnpm exec playwright test tests/renderer/workspace.spec.ts --grep "profile committed" --retries=0 --output=test-results/performance
+      - name: Preserve workspace accessibility and performance evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: workspace-evidence-${{ matrix.profile }}
+          path: test-results/
+          if-no-files-found: ignore
 
   native:
     name: ${{ matrix.name }}
@@ -84,10 +132,10 @@ jobs:
         shell: powershell
         run: tests/support/build-windows-save-driver.ps1
       - name: Measure isolated Windows UIAutomation assembly loading
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && github.event_name != 'pull_request'
         run: node tools/measure-windows-picker-load.ts
       - name: Measure isolated Windows local-volume classification
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && github.event_name != 'pull_request'
         run: node tools/measure-windows-volume-classifier.ts
       - name: Build and check native macOS picker AX verifier
         if: runner.os == 'macOS'
@@ -109,12 +157,6 @@ jobs:
         run: python tools/build-acquisition-runtime.py --output-root dist/acquisition-runtime
       - name: Install checksum-verified Electron binary
         run: pnpm electron:install
-      - name: Check formatting
-        run: pnpm format:check
-      - name: Lint with type information
-        run: pnpm lint
-      - name: Check strict TypeScript projects
-        run: pnpm typecheck
       - name: Run foundation tests
         run: pnpm test
       - name: Verify generated contract schema
@@ -123,19 +165,6 @@ jobs:
         run: pnpm test:fixtures
       - name: Validate Python contract fixtures
         run: pnpm test:python
-      - name: Run isolated renderer smoke test
-        run: pnpm test:renderer
-      - name: Measure representative workspace fixtures
-        env:
-          OPEN_CHORDS_PROFILE_WORKSPACE: "1"
-        run: pnpm exec playwright test tests/renderer/workspace.spec.ts --grep "profile committed" --retries=0 --output=test-results/performance
-      - name: Preserve workspace accessibility and performance evidence
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: workspace-evidence-${{ matrix.profile }}
-          path: test-results/
-          if-no-files-found: ignore
       - name: Build reviewed FFmpeg on macOS
         if: runner.os == 'macOS'
         shell: bash
@@ -191,11 +220,20 @@ jobs:
         run: pnpm make -- --arch=${{ matrix.arch }}
       - name: Stage release assets and measure the installed tree
         run: node tools/release/cli.ts stage
+      - name: Upload app ZIP for manual testing
+        uses: actions/upload-artifact@v7
+        with:
+          path: out/release/assets/*-${{ matrix.release-target }}.zip
+          archive: false
+          retention-days: 7
+          if-no-files-found: error
       - id: syft
+        if: github.event_name != 'pull_request'
         uses: anchore/sbom-action/download-syft@v0
         with:
           syft-version: v1.52.0
       - name: Catalogue shipped components into SPDX and CycloneDX SBOMs
+        if: github.event_name != 'pull_request'
         shell: bash
         run: |
           version="$(node -p "require('./package.json').version")"
@@ -205,11 +243,14 @@ jobs:
             --source-version "$version" \
             -o "spdx-json=${stem}.spdx.json" \
             -o "cyclonedx-json=${stem}.cdx.json"
+      - name: Test the packaged app on pull requests
+        if: github.event_name == 'pull_request'
+        run: pnpm test:packaged --grep "@smoke" --retries=0
       - name: Verify installed trust boundary
-        if: runner.os != 'Windows'
+        if: runner.os != 'Windows' && github.event_name != 'pull_request'
         run: pnpm test:packaged --retries=0
       - name: Verify installed Windows trust boundary with visible file extensions
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && github.event_name != 'pull_request'
         shell: pwsh
         run: |
           $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced'
@@ -235,6 +276,7 @@ jobs:
           }
           exit $packagedExit
       - name: Upload release assets
+        if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@v4
         with:
           name: release-assets-${{ matrix.release-target }}
@@ -251,12 +293,4 @@ jobs:
         with:
           name: youtube-evidence-${{ matrix.profile }}
           path: test-results/youtube-live/
-          if-no-files-found: ignore
-      - name: Preserve the release-owned artifact for native assistive technology verification
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: native-artifact-${{ matrix.profile }}
-          path: out/make/zip/${{ runner.os == 'macOS' && 'darwin' || 'win32' }}/${{ matrix.arch }}/*.zip
-          retention-days: 7
           if-no-files-found: ignore

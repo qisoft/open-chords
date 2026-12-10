@@ -58,7 +58,7 @@ test.afterAll(() => {
   }
 });
 
-test("release asset is the archive the manifest describes", async () => {
+test("release ZIP matches the manifest", { tag: "@smoke" }, async () => {
   const { archivePath, target } = releaseAssets();
 
   expect(manifest.target).toEqual(target);

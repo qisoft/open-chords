@@ -125,7 +125,7 @@ async function stopInstalled(child: ChildProcess, browser: Browser) {
   }
 }
 
-test("installed isolated player preserves commands, errors and Offline Mode at the named API", async () => {
+test("isolated player handles commands, errors and offline mode", { tag: "@smoke" }, async () => {
   test.setTimeout(120000);
   const { child, browser, context, primary, state, libraryBaseline, projectBaseline } =
     await launchInstalled(true);
@@ -400,7 +400,7 @@ test("installed live YouTube starts from application controls without player act
   }
 });
 
-test("installed application Play starts unmuted iframe media without player interaction", async () => {
+test("app Play starts unmuted media without player interaction", { tag: "@smoke" }, async () => {
   test.setTimeout(90000);
   const { child, browser, context, primary } = await launchInstalled();
   try {
