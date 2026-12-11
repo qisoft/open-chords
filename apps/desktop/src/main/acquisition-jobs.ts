@@ -35,6 +35,7 @@ const Reason = z.enum([
   "cancelled",
   "interrupted",
   "bot_check",
+  "consent_required",
   "unsupported_delivery",
   "provider_unavailable",
   "endpoint_denied",

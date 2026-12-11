@@ -164,6 +164,7 @@ export async function openContainedAcquisitionAttempt(
       }) {
         const broker = new AcquisitionBroker({
           videoId: input.videoId,
+          ...(input.trace ? { trace: input.trace } : {}),
           ...(input.network ? { network: input.network } : {}),
         });
         const native = createExecutableNativeContainmentBroker({

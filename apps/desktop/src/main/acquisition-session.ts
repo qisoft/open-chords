@@ -187,7 +187,6 @@ export async function runAcquisitionSession(options: {
             ...(message.headers === undefined ? {} : { headers: message.headers }),
             ...(message.body === undefined ? {} : { body: Buffer.from(message.body, "base64") }),
           });
-          options.trace?.(`http_status=${response.status}`);
           const stream = nextStream++;
           if (response.body)
             streams.set(stream, { reader: response.body.getReader(), pending: new Uint8Array() });

@@ -157,14 +157,19 @@ test("imports a requested live YouTube song into the editor", async () => {
       .waitFor({ timeout: 300000 });
     if (await primary.getByRole("button", { name: "Open import log" }).isVisible()) {
       const message = await primary.locator(".youtube-song-form output").innerText();
-      if (message === "YouTube requires sign-in for this recording.") {
+      const botCheck = message === "YouTube requires verification to import this recording.";
+      const needsConsent =
+        message === "YouTube requires consent before making this recording available.";
+      if (botCheck || needsConsent) {
         const log = await readFile(join(state, "logs", "youtube-import.log"), "utf8");
-        expect(log).toMatch(/acquisition=bot_check requests=[1-9]\d* bytes=\d+/u);
-        console.log("Live import blocked by YouTube's sign-in check on this runner.");
-        test.skip(
-          true,
-          "YouTube requires sign-in on this runner. Live song import was not verified.",
+        expect(log).toMatch(
+          botCheck
+            ? /acquisition=bot_check requests=[1-9]\d* bytes=\d+/u
+            : /acquisition=consent_required requests=[1-9]\d* bytes=\d+/u,
         );
+        if (needsConsent) expect(log).toContain("redirect=consent_required");
+        console.log(message);
+        test.skip(true, message + " Live import was not verified on this runner.");
       }
       throw new Error("Live song import failed: " + message);
     }

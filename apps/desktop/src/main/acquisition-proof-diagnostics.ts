@@ -11,6 +11,7 @@ const ALLOWED_CODES = new Set([
   "cleanup_failure",
   "provider_unavailable",
   "bot_check",
+  "consent_required",
   "unsupported_delivery",
   "endpoint_denied",
   "network_unavailable",

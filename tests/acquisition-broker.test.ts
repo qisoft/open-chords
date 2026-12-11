@@ -168,6 +168,35 @@ describe("Acquisition Network Broker", () => {
     expect(closed).toBe(true);
     await broker.close();
   });
+  it.each([
+    ["https://www.google.com/sorry/index?continue=private", "bot_check"],
+    ["https://consent.youtube.com/m?continue=private", "consent_required"],
+    ["https://consent.google.com/m?continue=private", "consent_required"],
+    ["https://unrelated.example/m?continue=private", "endpoint_denied"],
+    ["https://consent.youtube.com/unknown?continue=private", "endpoint_denied"],
+    ["https://private@www.google.com/sorry/index", "endpoint_denied"],
+  ])("stops a watch redirect before contacting its destination (%s)", async (location, code) => {
+    const trace: string[] = [];
+    const broker = new AcquisitionBroker({
+      videoId: "3DkDey1Xu8M",
+      trace: (event) => trace.push(event),
+      network: {
+        resolve: async () => ({ aliases: [], addresses: ["142.250.74.206"] }),
+        request: async () => new Response(null, { status: 302, headers: { location } }),
+      },
+    });
+    try {
+      await expect(
+        broker.open({ url: "https://www.youtube.com/watch?v=3DkDey1Xu8M", method: "GET" }),
+      ).rejects.toMatchObject({ code });
+      expect(broker.counters()).toMatchObject({ requests: 1, redirects: 1, responseBytes: 0 });
+      expect(trace).toContain("http_status=302 endpoint=watch");
+      expect(trace).toContain("redirect=" + (code === "endpoint_denied" ? "unrecognized" : code));
+      expect(trace.join(" ")).not.toContain("private");
+    } finally {
+      await broker.close();
+    }
+  });
   it("caps requests across redirects and refuses oversized declared responses", async () => {
     let cancelled = 0;
     const broker = new AcquisitionBroker({

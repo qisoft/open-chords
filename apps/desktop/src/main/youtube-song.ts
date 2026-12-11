@@ -176,19 +176,24 @@ export async function openYouTubeSong(
       try {
         const job = await options.acquisition.start({ url }, recording);
         const completed = await options.acquisition.wait(job.id);
-        if (completed.state !== "succeeded")
-          return {
-            songMessage:
-              completed.reason === "bot_check"
-                ? "YouTube requires sign-in for this recording."
-                : completed.reason === "provider_unavailable"
-                  ? "YouTube did not make the audio available for import."
-                  : completed.reason === "offline"
-                    ? "Turn off Offline Mode to import a YouTube song."
-                    : "Could not import the audio from YouTube (" +
-                      (completed.reason ?? completed.state).replaceAll("_", " ") +
-                      ").",
-          };
+        if (completed.state !== "succeeded") {
+          switch (completed.reason) {
+            case "bot_check":
+              return { songMessage: "YouTube requires verification to import this recording." };
+            case "consent_required":
+              return {
+                songMessage: "YouTube requires consent before making this recording available.",
+              };
+            case "provider_unavailable":
+              return { songMessage: "YouTube did not make the audio available for import." };
+            case "offline":
+              return { songMessage: "Turn off Offline Mode to import a YouTube song." };
+            default:
+              return {
+                songMessage: `Could not import the audio from YouTube (${(completed.reason ?? completed.state).replaceAll("_", " ")}).`,
+              };
+          }
+        }
         options.trace?.("creating_song_project");
         const metadata = await options.metadata.observe(url).catch(() => undefined);
         if (metadata) await options.library.observeYouTubeSource(videoId, metadata.observation);
