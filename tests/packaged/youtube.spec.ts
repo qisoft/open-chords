@@ -79,14 +79,19 @@ async function launchInstalled(seedProject = false) {
   try {
     await expect
       .poll(
-        async () =>
-          fetch(`${endpoint}/json/version`).then(
-            (response) => response.ok,
-            () => false,
-          ),
+        // Electron exposes the debug socket before it creates the primary page.
+        async () => {
+          if (child.exitCode !== null || child.signalCode !== null)
+            throw new Error("Installed application exited before opening its window");
+          return fetch(`${endpoint}/json/list`)
+            .then((response) => response.json())
+            .catch(() => []);
+        },
         { timeout: 30000 },
       )
-      .toBe(true);
+      .toContainEqual(
+        expect.objectContaining({ type: "page", url: expect.stringMatching(/^open-chords:\/\//) }),
+      );
     const browser = await chromium.connectOverCDP(endpoint);
     connected = browser;
     process.stdout.write("YouTube installed probe: CDP connected\n");
