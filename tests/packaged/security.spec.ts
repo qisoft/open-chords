@@ -158,7 +158,7 @@ test.afterAll(() => {
   }
 });
 
-test("packaged shell flips every security fuse explicitly", async () => {
+test("packaged shell sets the security fuses", { tag: "@smoke" }, async () => {
   const files = listPackage(join(resourcesPath, "app.asar"), { isPack: false }).map((file) =>
     file.replaceAll("\\", "/"),
   );
@@ -288,7 +288,7 @@ test("installed editor and practice save through named IPC with a durable reopen
   });
 });
 
-test("installed shell exposes only named capabilities and manifest assets", async () => {
+test("shell exposes only named capabilities and manifest assets", { tag: "@smoke" }, async () => {
   if (process.platform === "win32") test.setTimeout(180_000);
   const playbackState = join(packageRoot, "offline-playback-user-data");
   cpSync(userDataDirectory, playbackState, { recursive: true });
@@ -358,6 +358,10 @@ test("installed shell exposes only named capabilities and manifest assets", asyn
         cause: error,
       });
     }
+    expect(applicationOutput).toContain("Desktop startup stage: window_created");
+    expect(applicationOutput).not.toMatch(
+      /Alignment runtime inspection started|Desktop startup stage: alignment_runtime/,
+    );
     if (renderer.offlinePlayback.workspaceProbe !== null)
       console.log(workspacePlaybackDiagnostic(renderer.offlinePlayback.workspaceProbe));
     expect(renderer).toMatchObject({

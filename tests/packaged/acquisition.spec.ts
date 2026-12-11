@@ -89,6 +89,7 @@ test("installed Extractor Worker streams only through the broker with native net
       activeStreams: 0,
       workspaceRemoved: true,
       snapshotPublished: true,
+      editorSongReady: true,
       snapshotReopened: true,
       snapshotProjectCompatible: true,
       temporaryMediaRemoved: true,

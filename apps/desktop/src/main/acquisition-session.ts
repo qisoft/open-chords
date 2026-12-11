@@ -16,8 +16,8 @@ const Ready = z.strictObject({
   sequence: z.literal(0),
   extractor: z.literal("Youtube"),
   handler: z.literal("BrokerRH"),
-  ytDlp: z.literal("2026.07.04"),
-  ejs: z.literal("0.8.0"),
+  ytDlp: z.literal("2026.12.06"),
+  ejs: z.literal("0.9.0"),
   proof: z.boolean(),
 });
 const Open = z.strictObject({
@@ -105,6 +105,7 @@ export async function runAcquisitionSession(options: {
   launch(signal: AbortSignal): Promise<SidecarProcess>;
   signal?: AbortSignal;
   proof?: boolean;
+  trace?: (stage: string) => void;
 }) {
   if (!/^[a-zA-Z0-9_-]{11}$/.test(options.videoId))
     throw new AcquisitionSessionError("protocol_violation");
@@ -139,6 +140,7 @@ export async function runAcquisitionSession(options: {
   });
   const exchange = async () => {
     abort.signal.throwIfAborted();
+    options.trace?.("launching_extractor");
     launching = options.launch(abort.signal).then(async (launched) => {
       process = launched;
       // Even a launch that arrives after the cleanup deadline must be reaped.
@@ -148,6 +150,7 @@ export async function runAcquisitionSession(options: {
     await launching;
     abort.signal.throwIfAborted();
     if (!process) throw new AcquisitionSessionError("worker_failed");
+    options.trace?.("containment_verified");
     await process.write(
       encodeSidecarFrame({ op: "start", nonce, videoId: options.videoId, protocol: 1 }),
     );
@@ -162,6 +165,7 @@ export async function runAcquisitionSession(options: {
         if (ready || message.proof !== (options.proof ?? false))
           throw new AcquisitionSessionError("protocol_violation");
         ready = true;
+        options.trace?.("extractor_ready");
         continue;
       }
       if (!ready) throw new AcquisitionSessionError("protocol_violation");
@@ -176,6 +180,7 @@ export async function runAcquisitionSession(options: {
       try {
         if (message.op === "open") {
           if (streams.size >= 4) throw new AcquisitionSessionError("protocol_violation");
+          options.trace?.("request_started");
           const response = await options.broker.open({
             url: message.url,
             method: message.method,
@@ -247,7 +252,7 @@ export async function runAcquisitionSession(options: {
       error:
         error instanceof AcquisitionSessionError || error instanceof AcquisitionBrokerError
           ? error
-          : new AcquisitionSessionError("worker_failed"),
+          : new AcquisitionSessionError("worker_failed", { cause: error }),
     }),
   );
   clearTimeout(timeout);

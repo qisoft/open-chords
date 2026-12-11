@@ -40,7 +40,7 @@ for (const [code, error] of [
       await installYouTubeProviderFixture(application.context(), code);
       probe("window");
       const primary = await application.firstWindow();
-      await expect(primary.getByRole("heading", { name: "Open a local recording" })).toBeVisible();
+      await expect(primary.getByRole("heading", { name: "Open a recording" })).toBeVisible();
       probe("open_player");
       await primary.evaluate(() =>
         window.openChords!.youtube.perform({
@@ -92,9 +92,7 @@ test("a slow provider status read leaves the existing player session available",
   try {
     await installYouTubeProviderFixture(application.context());
     const primary = await application.firstWindow();
-    await expect(
-      primary.getByRole("button", { name: "YouTube source", exact: true }),
-    ).toBeVisible();
+    await expect(primary.getByRole("button", { name: "Open song", exact: true })).toBeVisible();
     await primary.evaluate(() =>
       window.openChords!.youtube.perform({
         type: "open_player",
@@ -133,12 +131,13 @@ test("the named player API opens an unprivileged surface and Offline Mode destro
   try {
     await installYouTubeProviderFixture(application.context());
     const primary = await application.firstWindow();
-    await expect(primary.getByRole("heading", { name: "Open a local recording" })).toBeVisible();
-    await primary.getByRole("button", { name: "YouTube source", exact: true }).click();
-    await primary
-      .getByRole("textbox", { name: "YouTube video URL" })
-      .fill("https://youtu.be/aqz-KE-bpKQ");
-    await primary.getByRole("button", { name: "Open player", exact: true }).click();
+    await expect(primary.getByRole("heading", { name: "Open a recording" })).toBeVisible();
+    await primary.evaluate(() =>
+      window.openChords!.youtube.perform({
+        type: "open_player",
+        url: "https://youtu.be/aqz-KE-bpKQ",
+      }),
+    );
     await expect
       .poll(() =>
         primary.evaluate(() =>
@@ -162,24 +161,16 @@ test("the named player API opens an unprivileged surface and Offline Mode destro
       return response.type === "youtube.result" ? response.player : null;
     });
     expect(oldSession).toHaveProperty("sessionId");
-    await primary.getByRole("button", { name: "Close controls", exact: true }).click();
-    await expect.poll(() => application.windows().length).toBe(2);
-    await primary.getByRole("button", { name: "YouTube source", exact: true }).click();
-    await expect
-      .poll(() => primary.evaluate(() => window.openChords!.youtube.perform({ type: "status" })))
-      .toMatchObject({ player: oldSession });
-    expect(
-      await primary.evaluate(() =>
-        window.openChords!.youtube.perform({ type: "set_offline", offline: false }),
-      ),
-    ).toMatchObject({ player: oldSession });
-    await primary.getByRole("button", { name: "Play YouTube", exact: true }).click();
-    await expect(primary.getByText("Player playing", { exact: true })).toBeVisible();
-    await primary.getByRole("button", { name: "Pause YouTube", exact: true }).click();
-    await expect(primary.getByText("Player paused", { exact: true })).toBeVisible();
-    await primary.getByRole("spinbutton", { name: "Source time in seconds" }).fill("42.5");
-    await primary.getByRole("button", { name: "Seek YouTube", exact: true }).click();
-    await primary.getByRole("combobox", { name: "YouTube playback speed" }).selectOption("1.5");
+    if (!oldSession) throw new Error("Missing session");
+    await primary.evaluate(async (sessionId) => {
+      for (const action of [
+        { type: "play" },
+        { type: "pause" },
+        { type: "seek", seconds: 42.5 },
+        { type: "set_rate", rate: 1.5 },
+      ] as const)
+        await window.openChords!.youtube.perform({ ...action, sessionId });
+    }, oldSession.sessionId);
     await expect
       .poll(() => primary.evaluate(() => window.openChords!.youtube.perform({ type: "status" })))
       .toMatchObject({ player: { seconds: 42.5, rate: 1.5 } });
@@ -264,8 +255,8 @@ test("the named player API opens an unprivileged surface and Offline Mode destro
   }
 });
 
-test("acquisition history obeys Offline Mode and exposes local-file fallback", async () => {
-  const root = mkdtempSync(join(tmpdir(), "open-chords-acquisition-ui-"));
+test("submitting a YouTube song offline stays in the editor and explains why", async () => {
+  const root = mkdtempSync(join(tmpdir(), "open-chords-song-"));
   const env: Record<string, string> = {};
   for (const [key, value] of Object.entries(process.env))
     if (key !== "ELECTRON_RUN_AS_NODE" && value !== undefined) env[key] = value;
@@ -274,83 +265,15 @@ test("acquisition history obeys Offline Mode and exposes local-file fallback", a
     env,
   });
   try {
-    const primary = await application.firstWindow();
-    await primary.getByRole("button", { name: "YouTube source", exact: true }).click();
-    await primary
-      .getByRole("textbox", { name: "YouTube video URL" })
-      .fill("https://youtu.be/aqz-KE-bpKQ");
-    await primary.getByRole("checkbox", { name: "Offline Mode", exact: true }).click();
-    await expect(
-      primary.getByRole("checkbox", { name: "Offline Mode", exact: true }),
-    ).toBeChecked();
-    await expect(
-      primary.getByRole("button", { name: "Acquire recording", exact: true }),
-    ).toBeDisabled();
-    expect(
-      await primary.evaluate(() =>
-        window.openChords!.youtube.perform({
-          type: "acquire",
-          url: "https://youtu.be/aqz-KE-bpKQ",
-        }),
-      ),
-    ).toMatchObject({ acquisitionJobs: [{ state: "blocked", reason: "offline" }] });
-    await expect(primary.getByRole("region", { name: "Acquisition jobs" })).toContainText(
-      "blocked — offline",
+    const page = await application.firstWindow();
+    await page.evaluate(() =>
+      window.openChords!.youtube.perform({ type: "set_offline", offline: true }),
     );
-    await primary.getByRole("button", { name: "Clear failed acquisition history" }).click();
-    await expect(primary.getByRole("region", { name: "Acquisition jobs" })).not.toContainText(
-      "blocked — offline",
-    );
-    await application.evaluate(({ dialog }) => {
-      const state = globalThis as typeof globalThis & {
-        releaseAcquisitionPicker?: () => void;
-        acquisitionPickerCalls?: number;
-      };
-      state.acquisitionPickerCalls = 0;
-      dialog.showOpenDialog = async () => {
-        state.acquisitionPickerCalls!++;
-        await new Promise<void>((resolve) => {
-          state.releaseAcquisitionPicker = resolve;
-        });
-        return { canceled: true, filePaths: [] };
-      };
-    });
-    await primary.getByRole("button", { name: "Open authorized local recording" }).click();
-    await primary.getByRole("button", { name: "YouTube source", exact: true }).click();
-    await expect(
-      primary.getByRole("button", { name: "Open authorized local recording" }),
-    ).not.toBeVisible();
-    expect(
-      await application.evaluate(
-        () =>
-          (globalThis as typeof globalThis & { acquisitionPickerCalls?: number })
-            .acquisitionPickerCalls,
-      ),
-    ).toBe(1);
-    await application.evaluate(() =>
-      (
-        globalThis as typeof globalThis & { releaseAcquisitionPicker?: () => void }
-      ).releaseAcquisitionPicker?.(),
-    );
-    await expect(
-      primary.getByRole("button", { name: "Open authorized local recording" }),
-    ).toBeVisible();
-    await application.evaluate(({ dialog }) => {
-      dialog.showOpenDialog = async () => ({ canceled: true, filePaths: [] });
-    });
-    await primary.getByRole("button", { name: "Open authorized local recording" }).click();
-    await expect(
-      primary.getByRole("dialog", { name: "YouTube source", exact: true }),
-    ).not.toBeVisible();
-    await expect(primary.getByRole("heading", { name: "Open a local recording" })).toBeVisible();
+    await page.getByLabel("YouTube video URL").fill("https://youtu.be/aqz-KE-bpKQ");
+    await page.getByRole("button", { name: "Open song" }).click();
+    await expect(page.locator(".youtube-song-form output")).toContainText("Offline Mode");
+    expect(application.windows()).toHaveLength(1);
   } finally {
-    await application
-      .evaluate(() =>
-        (
-          globalThis as typeof globalThis & { releaseAcquisitionPicker?: () => void }
-        ).releaseAcquisitionPicker?.(),
-      )
-      .catch(() => undefined);
     await application.close();
     rmSync(root, { recursive: true, force: true });
   }

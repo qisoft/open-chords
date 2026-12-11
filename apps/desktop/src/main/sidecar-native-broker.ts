@@ -116,9 +116,17 @@ export function createExecutableNativeContainmentBroker(
       }>((resolveExit) => {
         child.once("close", (code, exitSignal) => resolveExit({ code, signal: exitSignal }));
       });
+      const stderr = createBoundedSidecarStderrCapture(() => {
+        if (child.exitCode === null) child.kill("SIGKILL");
+      });
+      child.stderr?.on("data", (chunk: Buffer) => {
+        stderr.append(chunk);
+      });
       try {
         await waitForSpawn(child);
-        const evidence = await readEvidence(child, Math.min(request.timeoutMs, 60_000));
+        const evidence = await readEvidence(child, Math.min(request.timeoutMs, 60_000), () =>
+          stderr.snapshot().bytes.toString("utf8"),
+        );
         if (evidence.backend !== options.containment.backend) {
           throw new SidecarSessionError(
             "launch_failure",
@@ -129,12 +137,6 @@ export function createExecutableNativeContainmentBroker(
           throw new SidecarSessionError("launch_failure", "Contained process pipes are missing");
         }
         const stdin = child.stdin;
-        const stderr = createBoundedSidecarStderrCapture(() => {
-          if (child.exitCode === null) child.kill("SIGKILL");
-        });
-        child.stderr?.on("data", (chunk: Buffer) => {
-          stderr.append(chunk);
-        });
         let stopped = false;
         return {
           evidence,
@@ -322,6 +324,7 @@ export function parseSidecarProcessFailure(value: string, exceeded = false): str
 async function readEvidence(
   child: ChildProcess,
   timeoutMs: number,
+  stderr: () => string,
 ): Promise<NativeContainmentEvidence> {
   const control = child.stdio[3];
   if (
@@ -356,10 +359,19 @@ async function readEvidence(
     };
     const onEnd = () => finish(new Error("containment evidence pipe closed"));
     const onError = (error: Error) => finish(error);
-    const timer = setTimeout(
-      () => finish(new SidecarSessionError("launch_failure", "Containment setup timed out")),
-      timeoutMs,
-    );
+    const timer = setTimeout(() => {
+      const phases = stderr().matchAll(
+        /^Native launch phase: (profile_lock|runtime_tree|ancestor_access|process_setup|create_process|verify_process)\r?$/gmu,
+      );
+      const phase = Array.from(phases).at(-1)?.[1];
+      finish(
+        new SidecarSessionError("launch_failure", "Containment setup timed out", {
+          remoteCode: phase
+            ? `containment_attestation_timeout_${phase}`
+            : "containment_attestation_timeout",
+        }),
+      );
+    }, timeoutMs);
     control.on("data", onData);
     control.once("end", onEnd);
     control.once("error", onError);

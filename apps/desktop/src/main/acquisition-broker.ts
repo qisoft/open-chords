@@ -6,6 +6,8 @@ import { Readable } from "node:stream";
 import { z } from "zod";
 
 type BrokerFailure =
+  | "bot_check"
+  | "consent_required"
   | "endpoint_denied"
   | "network_unavailable"
   | "dns_denied"
@@ -65,6 +67,7 @@ const LimitsSchema = z.strictObject({
 export class AcquisitionBroker {
   readonly #network: AcquisitionNetwork;
   readonly #videoId: string;
+  readonly #trace: ((event: string) => void) | undefined;
   readonly #abort = new AbortController();
   #requests = 0;
   #redirects = 0;
@@ -86,11 +89,13 @@ export class AcquisitionBroker {
   constructor(options: {
     videoId: string;
     network?: AcquisitionNetwork;
+    trace?: (event: string) => void;
     limits?: z.input<typeof LimitsSchema>;
   }) {
     if (!/^[a-zA-Z0-9_-]{11}$/.test(options.videoId))
       throw new AcquisitionBrokerError("endpoint_denied");
     this.#videoId = options.videoId;
+    this.#trace = options.trace;
     const parsed = LimitsSchema.safeParse(options.limits ?? {});
     if (!parsed.success) throw new AcquisitionBrokerError("budget_exceeded");
     const limits = parsed.data;
@@ -167,6 +172,9 @@ export class AcquisitionBroker {
         }
         return receivedResponse;
       });
+      this.#trace?.(
+        `http_status=${response.status} endpoint=${url.pathname === "/watch" ? "watch" : url.pathname === "/videoplayback" ? "media" : "player"}`,
+      );
       if (![301, 302, 303, 307, 308].includes(response.status)) break;
       await this.#dispose(async () => {
         await response.body?.cancel();
@@ -174,8 +182,25 @@ export class AcquisitionBroker {
       this.#redirects++;
       if (hop >= 8 || this.#redirects > 8) throw new AcquisitionBrokerError("budget_exceeded");
       const location = response.headers.get("location");
-      if (!location) throw new AcquisitionBrokerError("endpoint_denied");
-      const redirected = permittedUrl(new URL(location, url).href, this.#videoId);
+      const target = location && URL.parse(location, url);
+      if (!target) {
+        this.#trace?.("redirect=invalid_location");
+        throw new AcquisitionBrokerError("endpoint_denied");
+      }
+      if (url.pathname === "/watch" && method === "GET") {
+        const gate = watchRedirectGate(target);
+        if (gate) {
+          this.#trace?.(`redirect=${gate}`);
+          throw new AcquisitionBrokerError(gate);
+        }
+      }
+      let redirected: URL;
+      try {
+        redirected = permittedUrl(target.href, this.#videoId);
+      } catch (error) {
+        this.#trace?.("redirect=unrecognized");
+        throw error;
+      }
       if (method === "POST" && redirected.origin !== url.origin)
         throw new AcquisitionBrokerError("endpoint_denied");
       if (url.pathname === "/videoplayback" && redirected.pathname !== "/videoplayback")
@@ -220,6 +245,11 @@ export class AcquisitionBroker {
       await this.#dispose(async () => {
         await response.body?.cancel();
       });
+      this.#trace?.(
+        encoding !== null && encoding !== "identity"
+          ? "response_denied=encoding"
+          : "response_denied=media_type",
+      );
       throw new AcquisitionBrokerError("endpoint_denied");
     }
     const responseHeaders = new Headers();
@@ -397,6 +427,20 @@ export class AcquisitionBroker {
   }
 }
 
+// These are terminal provider responses. They are never network destinations.
+function watchRedirectGate(target: URL): "bot_check" | "consent_required" | undefined {
+  if (target.username || target.password) return undefined;
+  if (target.origin === "https://www.google.com" && target.pathname === "/sorry/index")
+    return "bot_check";
+  if (
+    (target.origin === "https://consent.youtube.com" ||
+      target.origin === "https://consent.google.com") &&
+    target.pathname === "/m"
+  )
+    return "consent_required";
+  return undefined;
+}
+
 function permittedUrl(rawUrl: string, videoId: string): URL {
   if (typeof rawUrl !== "string" || rawUrl.length > 16384 || /[\s\\]/u.test(rawUrl))
     throw new AcquisitionBrokerError("endpoint_denied");
@@ -456,6 +500,8 @@ function permittedUrl(rawUrl: string, videoId: string): URL {
       throw new AcquisitionBrokerError("endpoint_denied");
   } else if (
     url.pathname === "/iframe_api" ||
+    url.pathname === "/tv" ||
+    /^\/s\/player\/[0-9a-fA-F]{8}\/tv-player-ias\.vflset\/tv-player-ias\.js$/u.test(url.pathname) ||
     /^\/s\/player\/[0-9a-fA-F]{8}\/player_ias\.vflset\/en_US\/base\.js$/u.test(url.pathname)
   ) {
     if (url.search) throw new AcquisitionBrokerError("endpoint_denied");
@@ -526,8 +572,13 @@ const PlayerBody = z.strictObject({
   videoId: z.string(),
   context: z.object({
     client: z.object({
-      clientName: z.enum(["WEB", "WEB_SAFARI"]),
+      clientName: z.enum(["WEB", "WEB_SAFARI", "TVHTML5", "VISIONOS"]),
       clientVersion: TextHeader,
+      deviceMake: TextHeader.optional(),
+      deviceModel: TextHeader.optional(),
+      androidSdkVersion: z.number().int().min(1).max(200).optional(),
+      osName: TextHeader.optional(),
+      osVersion: TextHeader.optional(),
       hl: TextHeader.optional(),
       gl: TextHeader.optional(),
       visitorData: TextHeader.optional(),

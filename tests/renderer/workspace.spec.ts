@@ -361,20 +361,16 @@ test("editor reorders first and last events with keyboard and pointer without ov
     await first.getByLabel("Move target").selectOption("chord_c_sharp");
     await first.getByRole("button", { name: "Move before", exact: true }).click();
     await expect.poll(ids).toEqual(["chord_am7_e", "chord_c_sharp", "chord_n", "chord_g7"]);
-    await page.setViewportSize({ width: 1800, height: 900 });
+    await page.setViewportSize({ width: 900, height: 720 });
     const source = first.getByRole("button", { name: "Drag chord", exact: true });
     const last = editor.locator('[data-event-id="chord_g7"]');
-    const sourceBox = (await source.boundingBox())!;
-    const targetBox = (await last.boundingBox())!;
-    await page.mouse.move(sourceBox.x + sourceBox.width / 2, sourceBox.y + sourceBox.height / 2);
+    await source.hover({ position: { x: 6, y: 12 } });
     await page.mouse.down();
-    await page.mouse.move(
-      sourceBox.x + sourceBox.width / 2 + 10,
-      sourceBox.y + sourceBox.height / 2,
-      { steps: 3 },
-    );
-    await page.mouse.move(targetBox.x + targetBox.width - 20, targetBox.y + 30, { steps: 6 });
-    await page.mouse.move(targetBox.x + targetBox.width - 19, targetBox.y + 30);
+    await source.hover({ position: { x: 18, y: 12 } });
+    await last.scrollIntoViewIfNeeded();
+    const targetWidth = (await last.boundingBox())!.width;
+    await last.hover({ position: { x: targetWidth - 20, y: 30 } });
+    await last.hover({ position: { x: targetWidth - 19, y: 30 } });
     await expect(last).toHaveAttribute("data-drop-side", "after");
     await expect(last.locator(".drop-indicator")).toHaveText("Insert after");
     await page.mouse.up();
@@ -1111,11 +1107,9 @@ test("practice Play starts at the loop boundary and count-in is cancellable by k
   try {
     const page = await application.firstWindow();
     await expect(page.getByText("Verified local playback", { exact: true })).toBeVisible();
-    await page.getByRole("button", { name: "YouTube source", exact: true }).click();
-    const sourceDialog = page.getByRole("dialog", { name: "YouTube source", exact: true });
-    await sourceDialog.focus();
-    await sourceDialog.press("Space");
-    await page.keyboard.press("Escape");
+    const songUrl = page.getByLabel("YouTube video URL");
+    await songUrl.focus();
+    await songUrl.press("Space");
     expect(
       await page
         .locator("main.workspace audio")
@@ -1469,6 +1463,7 @@ test("alignment packs disclose exact EN/RU sizes and share Offline Mode without 
   const application = await launch(userDataDirectory);
   try {
     const page = await application.firstWindow();
+    await page.getByText("Settings", { exact: true }).click();
     await page.getByRole("button", { name: "Alignment packs", exact: true }).click();
     await expect(page.getByRole("heading", { name: "Alignment language packs" })).toBeVisible();
     await expect(

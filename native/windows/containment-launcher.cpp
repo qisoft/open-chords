@@ -8,6 +8,7 @@
 
 #include <filesystem>
 #include <cstdio>
+#include <cstring>
 #include <exception>
 #include <iostream>
 #include <stdexcept>
@@ -114,6 +115,42 @@ static void destroy_revoke_probe(size_t ancestor, const char* step) {
   fflush(stderr);
 }
 
+static bool same_access_entries(PACL current, PACL updated) {
+  if (current->AceCount != updated->AceCount) return false;
+  for (DWORD index = 0; index < current->AceCount; ++index) {
+    void* before = nullptr;
+    void* after = nullptr;
+    if (!GetAce(current, index, &before) || !GetAce(updated, index, &after)) return false;
+    const WORD size = static_cast<ACE_HEADER*>(before)->AceSize;
+    if (size != static_cast<ACE_HEADER*>(after)->AceSize ||
+        std::memcmp(before, after, size) != 0) return false;
+  }
+  return true;
+}
+
+// Update only the referenced directory. The tree ACL APIs can reapply unrelated
+// inheritable ACEs to every existing descendant of the user's profile.
+static DWORD set_directory_dacl_only(HANDLE directory, PSECURITY_DESCRIPTOR original, PACL dacl) {
+  SECURITY_DESCRIPTOR update{};
+  SECURITY_DESCRIPTOR_CONTROL control{};
+  DWORD revision = 0;
+  if (!GetSecurityDescriptorControl(original, &control, &revision) ||
+      !InitializeSecurityDescriptor(&update, SECURITY_DESCRIPTOR_REVISION) ||
+      !SetSecurityDescriptorDacl(&update, TRUE, dacl, (control & SE_DACL_DEFAULTED) != 0)) {
+    return GetLastError();
+  }
+  constexpr SECURITY_DESCRIPTOR_CONTROL flags =
+      SE_DACL_PROTECTED | SE_DACL_AUTO_INHERITED | SE_DACL_AUTO_INHERIT_REQ;
+  SECURITY_DESCRIPTOR_CONTROL preserved = control & flags;
+  // NTFS retains auto-inherited status on a DACL update when both bits are supplied.
+  if ((control & SE_DACL_AUTO_INHERITED) != 0) preserved |= SE_DACL_AUTO_INHERIT_REQ;
+  if (!SetSecurityDescriptorControl(&update, flags, preserved) ||
+      !SetKernelObjectSecurity(directory, DACL_SECURITY_INFORMATION, &update)) {
+    return GetLastError();
+  }
+  return ERROR_SUCCESS;
+}
+
 static void update_shared_ancestor_traverse(
     const fs::path& path, PSID app_container_sid, ACCESS_MODE mode,
     size_t diagnostic_ancestor = 0) {
@@ -140,7 +177,23 @@ static void update_shared_ancestor_traverse(
   PACL current_dacl = nullptr;
   PSECURITY_DESCRIPTOR descriptor = nullptr;
   probe("security_read");
-  DWORD result = GetNamedSecurityInfoW(const_cast<LPWSTR>(path.c_str()), SE_FILE_OBJECT,
+  // Security and attribute access are compatible with other processes holding
+  // this directory open without write or delete sharing.
+  const auto open_directory = [&path](DWORD access) {
+    return CreateFileW(path.c_str(), access, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+  };
+  HANDLE directory = open_directory(READ_CONTROL | WRITE_DAC | FILE_READ_ATTRIBUTES);
+  if (directory == INVALID_HANDLE_VALUE && GetLastError() == ERROR_ACCESS_DENIED) {
+    // Recovery may only need to confirm that this SID has no entry.
+    directory = open_directory(READ_CONTROL | FILE_READ_ATTRIBUTES);
+  }
+  DWORD result = directory == INVALID_HANDLE_VALUE ? GetLastError() : ERROR_SUCCESS;
+  BY_HANDLE_FILE_INFORMATION info{};
+  if (result == ERROR_SUCCESS && !GetFileInformationByHandle(directory, &info)) result = GetLastError();
+  if (result == ERROR_SUCCESS && (info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY |
+      FILE_ATTRIBUTE_REPARSE_POINT)) != FILE_ATTRIBUTE_DIRECTORY) result = ERROR_INVALID_DATA;
+  if (result == ERROR_SUCCESS) result = GetSecurityInfo(directory, SE_FILE_OBJECT,
       DACL_SECURITY_INFORMATION, nullptr, nullptr, &current_dacl, nullptr, &descriptor);
   PACL updated_dacl = nullptr;
   if (result == ERROR_SUCCESS && current_dacl != nullptr) {
@@ -153,13 +206,14 @@ static void update_shared_ancestor_traverse(
     access.Trustee.ptstrName = static_cast<LPWSTR>(app_container_sid);
     probe("acl_build");
     result = SetEntriesInAclW(1, &access, current_dacl, &updated_dacl);
-    if (result == ERROR_SUCCESS) {
+    if (result == ERROR_SUCCESS &&
+        !same_access_entries(current_dacl, updated_dacl)) {
       probe("security_write");
-      result = SetNamedSecurityInfoW(const_cast<LPWSTR>(path.c_str()), SE_FILE_OBJECT,
-          DACL_SECURITY_INFORMATION, nullptr, nullptr, updated_dacl, nullptr);
+      result = set_directory_dacl_only(directory, descriptor, updated_dacl);
     }
   }
   probe("release");
+  if (directory != INVALID_HANDLE_VALUE) CloseHandle(directory);
   if (updated_dacl != nullptr) LocalFree(updated_dacl);
   if (descriptor != nullptr) LocalFree(descriptor);
   ReleaseMutex(mutex);
@@ -558,6 +612,7 @@ static int prepare(const std::wstring& profile) {
 
 static int launch(int argc, wchar_t** argv, const std::wstring& profile) {
   if (!valid_profile_name(profile)) throw std::runtime_error("profile name");
+  std::cerr << "Native launch phase: profile_lock" << std::endl;
   ScopedProfileLaunchLock profile_lock(profile);
   std::wstring workspace;
   std::wstring runtime_root;
@@ -580,10 +635,13 @@ static int launch(int argc, wchar_t** argv, const std::wstring& profile) {
     FreeSid(sid);
     throw std::runtime_error("path escaped profile");
   }
+  std::cerr << "Native launch phase: runtime_tree" << std::endl;
   reject_reparse_points(workspace);
   reject_reparse_points(runtime_root);
+  std::cerr << "Native launch phase: ancestor_access" << std::endl;
   ScopedAncestorTraverse ancestor_traverse(runtime_root, sid);
 
+  std::cerr << "Native launch phase: process_setup" << std::endl;
   HANDLE job = CreateJobObjectW(nullptr, nullptr);
   if (job == nullptr) throw std::runtime_error("create job");
   set_active_job(job);
@@ -694,6 +752,7 @@ static int launch(int argc, wchar_t** argv, const std::wstring& profile) {
   append_variable(L"USERPROFILE=" + workspace);
   environment.push_back(L'\0');
   PROCESS_INFORMATION process{};
+  std::cerr << "Native launch phase: create_process" << std::endl;
   bool created = CreateProcessW(executable.c_str(), mutable_command.data(), nullptr, nullptr, TRUE,
       CREATE_SUSPENDED | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT |
           EXTENDED_STARTUPINFO_PRESENT,
@@ -706,6 +765,7 @@ static int launch(int argc, wchar_t** argv, const std::wstring& profile) {
     FreeSid(sid);
     throw_last_error("create contained process", create_error);
   }
+  std::cerr << "Native launch phase: verify_process" << std::endl;
   BOOL in_job = FALSE;
   if (!IsProcessInJob(process.hProcess, job, &in_job) || !in_job ||
       !verify_token(process.hProcess, sid)) {

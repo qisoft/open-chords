@@ -18,6 +18,7 @@ import {
   openAcquisitionJobs,
   type AcquisitionJobs,
 } from "./acquisition-jobs.ts";
+import { acquisitionProofFailureChain } from "./acquisition-proof-diagnostics.ts";
 import { EXPECTED_ALIGNMENT_MANIFEST_SHA256 } from "./alignment-build-metadata.ts";
 import { ALIGNMENT_PACKS } from "./alignment-packs.ts";
 import { inspectAlignmentRuntime, packagedAlignmentRuntimeRoot } from "./alignment-runtime.ts";
@@ -53,8 +54,10 @@ import {
 import { createDesktopWindow, hardenWebContents } from "./shell.ts";
 import { EXPECTED_SIDECAR_MANIFEST_SHA256 } from "./sidecar-build-metadata.ts";
 import { presentDesktopWindow } from "./window-lifecycle.ts";
+import { createYouTubeImportLog } from "./youtube-import-log.ts";
 import { IsolatedYouTubePlayer, isYouTubePlayerSession } from "./youtube-player.ts";
 import { YouTubeService } from "./youtube-service.ts";
+import { openYouTubeSong } from "./youtube-song.ts";
 import { YouTubeMetadata } from "./youtube-source.ts";
 
 if (
@@ -277,8 +280,17 @@ if (
             ? { bridgePath: join(process.resourcesPath, "../MacOS/open-chords-containment-bridge") }
             : {}),
         };
+        const validationRuntime = {
+          ...acquisitionContainment,
+          runtimeRoot: app.isPackaged
+            ? join(packagedNativeRoot, "open-chords-analysis")
+            : join(app.getAppPath(), "dist/analysis-sidecar/open-chords-analysis"),
+          runtimeManifestHash: EXPECTED_SIDECAR_MANIFEST_SHA256,
+        };
+        const importLog = createYouTubeImportLog(stateRoot);
         try {
           acquisition = await openAcquisitionJobs({
+            trace: importLog.trace,
             stateRoot,
             network,
             library: projectLibrary,
@@ -290,25 +302,50 @@ if (
                 : join(app.getAppPath(), "dist/acquisition-runtime/open-chords-acquisition"),
               runtimeManifestHash: EXPECTED_ACQUISITION_MANIFEST_SHA256,
             },
-            validation: {
-              ...acquisitionContainment,
-              runtimeRoot: app.isPackaged
-                ? join(packagedNativeRoot, "open-chords-analysis")
-                : join(app.getAppPath(), "dist/analysis-sidecar/open-chords-analysis"),
-              runtimeManifestHash: EXPECTED_SIDECAR_MANIFEST_SHA256,
-            },
+            validation: validationRuntime,
           });
         } catch (error) {
           const code =
             error instanceof AcquisitionJobsOpenError ? error.code : "cleanup_unverified";
           if (code === "cleanup_unverified") blockCpuWorkAfterIncompleteCleanup();
+          importLog.trace(`initialization_error=${code}`);
           console.warn(`Acquisition unavailable: ${code}`);
         }
+        lyricsDiscovery = await openLyricsDiscovery({ stateRoot, network });
+        const metadata = new YouTubeMetadata({ network });
+        const songOptions = acquisition && {
+          trace: importLog.trace,
+          acquisition,
+          library: projectLibrary,
+          lyrics: lyricsDiscovery,
+          metadata,
+          runtime: validationRuntime,
+          stateRoot,
+        };
         youtube = new YouTubeService({
+          openSong: async (url) => {
+            importLog.trace(
+              `import_started platform=${process.platform} arch=${process.arch} policy=${EXPECTED_ACQUISITION_POLICY_SHA256}`,
+            );
+            if (!songOptions) {
+              importLog.trace("importer_unavailable");
+              return { songMessage: "The audio importer is unavailable in this build." };
+            }
+            try {
+              return await openYouTubeSong(songOptions, url);
+            } catch (error) {
+              importLog.trace(`import_error=${acquisitionProofFailureChain(error)}`);
+              throw error;
+            }
+          },
+          openImportLog: async () => {
+            if (await shell.openPath(importLog.path))
+              throw new Error("Import log could not be opened");
+          },
           ...(acquisition ? { acquisition } : {}),
           library: projectLibrary,
           network,
-          metadata: new YouTubeMetadata({ network }),
+          metadata,
           player: new IsolatedYouTubePlayer(),
           openExternal: (url) => shell.openExternal(url),
         });
@@ -319,19 +356,28 @@ if (
           arch: process.arch,
           openExternal: (url) => shell.openExternal(url),
         });
-        lyricsDiscovery = await openLyricsDiscovery({ stateRoot, network });
-        recordStartupStage("alignment_runtime");
-        const runtime = await inspectAlignmentRuntime(
-          app.isPackaged
-            ? packagedAlignmentRuntimeRoot(process.resourcesPath)
-            : join(app.getAppPath(), "dist/alignment-runtime/open-chords-alignment"),
-          EXPECTED_ALIGNMENT_MANIFEST_SHA256,
-        );
+        const runtimeRoot = app.isPackaged
+          ? packagedAlignmentRuntimeRoot(process.resourcesPath)
+          : join(app.getAppPath(), "dist/alignment-runtime/open-chords-alignment");
+        let runtimeInspection: ReturnType<typeof inspectAlignmentRuntime> | undefined;
+        function getRuntime() {
+          if (!runtimeInspection) {
+            if (startupDiagnostics) console.info("Alignment runtime inspection started");
+            runtimeInspection = inspectAlignmentRuntime(
+              runtimeRoot,
+              EXPECTED_ALIGNMENT_MANIFEST_SHA256,
+            );
+          }
+          return runtimeInspection;
+        }
         recordStartupStage("model_store");
         modelStore = await openModelStore({
           stateRoot,
           packs: ALIGNMENT_PACKS,
-          runtime: runtime.available ? runtime.id : "unavailable",
+          runtime: async () => {
+            const runtime = await getRuntime();
+            return runtime.available ? runtime.id : undefined;
+          },
           network,
         });
         const localMedia = new LocalMediaService({
@@ -401,9 +447,7 @@ if (
             media: localMedia,
             worker: createContainedAlignmentWorker({
               stateRoot,
-              runtimeRoot: app.isPackaged
-                ? packagedAlignmentRuntimeRoot(process.resourcesPath)
-                : join(app.getAppPath(), "dist/alignment-runtime/open-chords-alignment"),
+              runtimeRoot,
               runtimeManifestHash: EXPECTED_ALIGNMENT_MANIFEST_SHA256,
               containmentRoot: app.isPackaged
                 ? join(process.resourcesPath, "containment")
@@ -462,7 +506,7 @@ if (
           models: {
             store: modelStore,
             network,
-            runtime,
+            getRuntime,
             references: () => projectLibrary.listModelReferences(),
           },
           lyrics: { discovery: lyricsDiscovery, openExternal: (url) => shell.openExternal(url) },

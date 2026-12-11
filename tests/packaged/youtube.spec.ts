@@ -6,7 +6,7 @@ import { join } from "node:path";
 
 import { ProjectEnvelopeSchema } from "@open-chords/contracts";
 import { canonicalSerialize } from "@open-chords/domain";
-import { chromium, expect, test, type Browser } from "@playwright/test";
+import { chromium, errors, expect, test, type Browser } from "@playwright/test";
 import extractZip from "extract-zip";
 
 import { proofTreeHashes } from "../../apps/desktop/src/main/packaged-proof-tree.ts";
@@ -79,15 +79,33 @@ async function launchInstalled(seedProject = false) {
   try {
     await expect
       .poll(
-        async () =>
-          fetch(`${endpoint}/json/version`).then(
-            (response) => response.ok,
-            () => false,
-          ),
+        // Electron exposes the debug socket before it creates the primary page.
+        async () => {
+          if (child.exitCode !== null || child.signalCode !== null)
+            throw new Error("Installed application exited before opening its window");
+          return fetch(`${endpoint}/json/list`)
+            .then((response) => response.json())
+            .catch(() => []);
+        },
         { timeout: 30000 },
       )
-      .toBe(true);
-    const browser = await chromium.connectOverCDP(endpoint);
+      .toContainEqual(
+        expect.objectContaining({ type: "page", url: expect.stringMatching(/^open-chords:\/\//) }),
+      );
+    // A renderer target can be listed while Playwright's browser handshake is still stalled.
+    // Reattach to the same application before any song or player command has been sent.
+    const connect = (timeout: number) =>
+      chromium.connectOverCDP(endpoint, { noDefaults: true, timeout });
+    const browser = await connect(10000).catch((error: unknown) => {
+      if (
+        !(error instanceof errors.TimeoutError) ||
+        child.exitCode !== null ||
+        child.signalCode !== null
+      )
+        throw error;
+      process.stdout.write("YouTube installed probe: reconnecting to the running application\n");
+      return connect(20000);
+    });
     connected = browser;
     process.stdout.write("YouTube installed probe: CDP connected\n");
     const context = browser.contexts()[0];
@@ -99,9 +117,7 @@ async function launchInstalled(seedProject = false) {
       .toBe(true);
     const primary = context.pages().find((page) => page.url().startsWith("open-chords://"));
     if (!primary) throw new Error("Installed primary target missing");
-    await expect(
-      primary.getByRole("button", { name: "YouTube source", exact: true }),
-    ).toBeVisible();
+    await expect(primary.getByRole("button", { name: "Open song", exact: true })).toBeVisible();
     process.stdout.write("YouTube installed probe: primary ready\n");
     return { child, browser, context, primary, state, libraryBaseline, projectBaseline };
   } catch (error) {
@@ -125,7 +141,69 @@ async function stopInstalled(child: ChildProcess, browser: Browser) {
   }
 }
 
-test("installed isolated player preserves commands, errors and Offline Mode at the named API", async () => {
+test("imports a requested live YouTube song into the editor", async () => {
+  const videoId = process.env.OPEN_CHORDS_LIVE_SONG_ID;
+  test.skip(!videoId, "A live song was not requested");
+  if (!videoId || !/^[a-zA-Z0-9_-]{11}$/u.test(videoId)) throw new Error("Invalid video ID");
+  test.setTimeout(360000);
+  const { child, browser, primary, state } = await launchInstalled();
+  try {
+    await primary.getByLabel("YouTube video URL").fill("https://youtu.be/" + videoId);
+    await primary.getByRole("button", { name: "Open song", exact: true }).click();
+    await primary
+      .locator(".workspace")
+      .or(primary.getByRole("button", { name: "Open import log" }))
+      .first()
+      .waitFor({ timeout: 300000 });
+    if (await primary.getByRole("button", { name: "Open import log" }).isVisible()) {
+      const message = await primary.locator(".youtube-song-form output").innerText();
+      const botCheck = message === "YouTube requires verification to import this recording.";
+      const needsConsent =
+        message === "YouTube requires consent before making this recording available.";
+      if (botCheck || needsConsent) {
+        const log = await readFile(join(state, "logs", "youtube-import.log"), "utf8");
+        expect(log).toMatch(
+          botCheck
+            ? /acquisition=bot_check requests=[1-9]\d* bytes=\d+/u
+            : /acquisition=consent_required requests=[1-9]\d* bytes=\d+/u,
+        );
+        if (needsConsent) expect(log).toContain("redirect=consent_required");
+        console.log(message);
+        test.skip(true, message + " Live import was not verified on this runner.");
+      }
+      throw new Error("Live song import failed: " + message);
+    }
+    await expect(primary.locator(".timeline-chord").first()).toBeVisible();
+    await expect(primary.locator(".lyric-line").first()).toBeVisible();
+    await primary.getByRole("button", { name: "Play", exact: true }).click();
+    await expect
+      .poll(() =>
+        primary
+          .locator("audio")
+          .first()
+          .evaluate((audio) => (audio instanceof HTMLAudioElement ? audio.currentTime : 0)),
+      )
+      .toBeGreaterThan(1);
+    console.log(
+      "Song opened and played with",
+      await primary.locator(".timeline-chord").count(),
+      "chords and",
+      await primary.locator(".lyric-line").count(),
+      "lyric lines",
+    );
+  } finally {
+    try {
+      const log = await readFile(join(state, "logs", "youtube-import.log"), "utf8").catch(
+        () => "Import log missing",
+      );
+      console.log(log);
+    } finally {
+      await stopInstalled(child, browser);
+    }
+  }
+});
+
+test("isolated player handles commands, errors and offline mode", { tag: "@smoke" }, async () => {
   test.setTimeout(120000);
   const { child, browser, context, primary, state, libraryBaseline, projectBaseline } =
     await launchInstalled(true);
@@ -310,8 +388,14 @@ test("installed live YouTube starts from application controls without player act
         timeout: 30000,
       })
       .toMatchObject({ player: { state: "ready" } });
-    await primary.getByRole("button", { name: "YouTube source", exact: true }).click();
-    await primary.getByRole("button", { name: "Play YouTube", exact: true }).click();
+    await primary.evaluate(async () => {
+      const status = await window.openChords!.youtube.perform({ type: "status" });
+      if (status.type !== "youtube.result" || !status.player) throw new Error("Player missing");
+      await window.openChords!.youtube.perform({
+        type: "play",
+        sessionId: status.player.sessionId,
+      });
+    });
     await expect
       .poll(
         async () => {
@@ -400,14 +484,17 @@ test("installed live YouTube starts from application controls without player act
   }
 });
 
-test("installed application Play starts unmuted iframe media without player interaction", async () => {
+test("app Play starts unmuted media without player interaction", { tag: "@smoke" }, async () => {
   test.setTimeout(90000);
   const { child, browser, context, primary } = await launchInstalled();
   try {
     await installYouTubeMediaFixture(context);
-    await primary.getByRole("button", { name: "YouTube source", exact: true }).click();
-    await primary.getByLabel("YouTube video URL").fill("https://youtu.be/aqz-KE-bpKQ");
-    await primary.getByRole("button", { name: "Open player", exact: true }).click();
+    await primary.evaluate(() =>
+      window.openChords!.youtube.perform({
+        type: "open_player",
+        url: "https://youtu.be/aqz-KE-bpKQ",
+      }),
+    );
     await expect
       .poll(() => primary.evaluate(() => window.openChords!.youtube.perform({ type: "status" })))
       .toMatchObject({ player: { state: "ready", seconds: 0 } });
@@ -423,7 +510,14 @@ test("installed application Play starts unmuted iframe media without player inte
         })
       ).result.value,
     ).toBe(false);
-    await primary.getByRole("button", { name: "Play YouTube", exact: true }).click();
+    await primary.evaluate(async () => {
+      const status = await window.openChords!.youtube.perform({ type: "status" });
+      if (status.type !== "youtube.result" || !status.player) throw new Error("Player missing");
+      await window.openChords!.youtube.perform({
+        type: "play",
+        sessionId: status.player.sessionId,
+      });
+    });
     await expect
       .poll(async () => {
         const status = await primary.evaluate(() =>
