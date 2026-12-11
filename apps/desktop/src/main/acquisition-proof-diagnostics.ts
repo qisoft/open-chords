@@ -16,6 +16,7 @@ const ALLOWED_CODES = new Set([
   "network_unavailable",
   "dns_denied",
   "budget_exceeded",
+  "launch_failure",
   "process_failure",
   "unexpected_eof",
   "cleanup_failed",
@@ -61,7 +62,21 @@ export function acquisitionProofFailureChain(cause: unknown, depth = 0): string 
     const spawnCode: unknown = Object.getOwnPropertyDescriptor(cause, "code")?.value;
     if (typeof spawnCode === "string" && ALLOWED_CODES.has(spawnCode)) return spawnCode;
   }
-  const code = acquisitionProofFailureCode(cause);
+  let code = acquisitionProofFailureCode(cause);
+  if (
+    cause instanceof SidecarSessionError &&
+    cause.remoteCode &&
+    (/^containment_attestation_timeout(?:_(?:profile_lock|runtime_tree|ancestor_access|process_setup|create_process|verify_process))?$/u.test(
+      cause.remoteCode,
+    ) ||
+      /^sidecar_bootstrap_(?:python_library|(?:entry|pyi_rth_(?:inspect|pkgutil|multiprocessing|_tkinter|mplconfig|setuptools))_(?:unknown|PermissionError|FileNotFoundError|ImportError|ModuleNotFoundError|OSError|RuntimeError|ValueError))$/u.test(
+        cause.remoteCode,
+      ) ||
+      /^containment_setup_failed_(?:update_shared_ancestor_traverse|revoke_shared_ancestor_traverse|create_contained_process|verify_process_domain|resume_contained_process|profile_launch_lock|runtime_staging_acl_lock|handle_allowlist|protocol_handle_inheritance|job_allowlist|child_process_policy|security_capabilities|create_job|job_limits|path_escaped_profile|reparse_root|reparse_entry)(?:-[0-9]{1,10})?$/u.test(
+        cause.remoteCode,
+      ))
+  )
+    code += ":" + cause.remoteCode;
   if (cause instanceof AggregateError) {
     return `${code}[${cause.errors
       .slice(0, 4)

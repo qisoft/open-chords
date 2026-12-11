@@ -128,6 +128,50 @@ async function stopInstalled(child: ChildProcess, browser: Browser) {
   }
 }
 
+test("imports a requested live YouTube song into the editor", async () => {
+  const videoId = process.env.OPEN_CHORDS_LIVE_SONG_ID;
+  test.skip(!videoId, "A live song was not requested");
+  if (!videoId || !/^[a-zA-Z0-9_-]{11}$/u.test(videoId)) throw new Error("Invalid video ID");
+  test.setTimeout(360000);
+  const { child, browser, primary, state } = await launchInstalled();
+  try {
+    await primary.getByLabel("YouTube video URL").fill("https://youtu.be/" + videoId);
+    await primary.getByRole("button", { name: "Open song", exact: true }).click();
+    await primary
+      .locator(".workspace")
+      .or(primary.getByRole("button", { name: "Open import log" }))
+      .first()
+      .waitFor({ timeout: 300000 });
+    await expect(primary.locator(".timeline-chord").first()).toBeVisible();
+    await expect(primary.locator(".lyric-line").first()).toBeVisible();
+    await primary.getByRole("button", { name: "Play", exact: true }).click();
+    await expect
+      .poll(() =>
+        primary
+          .locator("audio")
+          .first()
+          .evaluate((audio) => (audio instanceof HTMLAudioElement ? audio.currentTime : 0)),
+      )
+      .toBeGreaterThan(1);
+    console.log(
+      "Song opened and played with",
+      await primary.locator(".timeline-chord").count(),
+      "chords and",
+      await primary.locator(".lyric-line").count(),
+      "lyric lines",
+    );
+  } finally {
+    try {
+      const log = await readFile(join(state, "logs", "youtube-import.log"), "utf8").catch(
+        () => "Import log missing",
+      );
+      console.log(log);
+    } finally {
+      await stopInstalled(child, browser);
+    }
+  }
+});
+
 test("isolated player handles commands, errors and offline mode", { tag: "@smoke" }, async () => {
   test.setTimeout(120000);
   const { child, browser, context, primary, state, libraryBaseline, projectBaseline } =

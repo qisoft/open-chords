@@ -179,6 +179,13 @@ it("grants both Windows principals only their required runtime access", () => {
 it("temporarily grants only the exact profile SID traversal on shared ancestors", () => {
   const source = readFileSync("native/windows/containment-launcher.cpp", "utf8");
 
+  const ancestorUpdate = source.slice(
+    source.indexOf("static void update_shared_ancestor_traverse"),
+    source.indexOf("class ScopedProfileLaunchLock"),
+  );
+  expect(ancestorUpdate).toContain("CreateFileW(path.c_str(), MAXIMUM_ALLOWED,");
+  expect(ancestorUpdate).toContain("SetSecurityInfo(directory, SE_FILE_OBJECT,");
+  expect(ancestorUpdate).not.toContain("SetNamedSecurityInfoW");
   expect(source).toContain("access.grfAccessPermissions = FILE_TRAVERSE");
   expect(source).toContain("update_shared_ancestor_traverse(paths_[index], sid_, SET_ACCESS)");
   expect(source).toContain("access.grfInheritance = NO_INHERITANCE");

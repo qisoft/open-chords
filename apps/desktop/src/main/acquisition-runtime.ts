@@ -154,6 +154,7 @@ export async function openContainedAcquisitionAttempt(
         signal?: AbortSignal;
         proof?: boolean;
         network?: AcquisitionNetwork;
+        trace?: (stage: string) => void;
         onCounters?: (counters: {
           requests: number;
           responseBytes: number;
@@ -179,6 +180,7 @@ export async function openContainedAcquisitionAttempt(
           const result = await runAcquisitionSession({
             videoId: input.videoId,
             broker,
+            ...(input.trace ? { trace: input.trace } : {}),
             proof: input.proof ?? false,
             ...(input.signal ? { signal: input.signal } : {}),
             launch: (signal) =>

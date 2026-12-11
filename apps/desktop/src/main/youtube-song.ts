@@ -19,6 +19,7 @@ import { createPromiseSidecarClient } from "./sidecar-session.ts";
 import { canonicalYouTubeSource, type YouTubeMetadata } from "./youtube-source.ts";
 
 type SongOptions = {
+  trace?: (stage: string) => void;
   acquisition: AcquisitionJobs;
   library: ProjectLibrary;
   lyrics: LyricsDiscovery;
@@ -188,6 +189,7 @@ export async function openYouTubeSong(
                       (completed.reason ?? completed.state).replaceAll("_", " ") +
                       ").",
           };
+        options.trace?.("creating_song_project");
         const metadata = await options.metadata.observe(url).catch(() => undefined);
         if (metadata) await options.library.observeYouTubeSource(videoId, metadata.observation);
         const selected = await media.pickLocalFile(generation);
@@ -205,6 +207,7 @@ export async function openYouTubeSong(
       }
       snapshot = await options.library.getSnapshot(projectId);
     }
+    options.trace?.("recognizing_chords");
     const analyzed =
       !!snapshot?.project.activeView ||
       (await recognizeChords(options, projectId, media).catch(() => false));
@@ -212,6 +215,7 @@ export async function openYouTubeSong(
       (s) => s.identity.kind === "youtube" && s.identity.videoId === videoId,
     );
     const observation = source?.metadataObservations.at(-1);
+    options.trace?.(`chords=${analyzed ? "ready" : "failed"} looking_up_lyrics`);
     const hasLyrics =
       !!snapshot?.project.activeView?.lyricsDocumentId ||
       (await importLyrics(
@@ -221,6 +225,7 @@ export async function openYouTubeSong(
         observation?.title,
         observation?.uploader,
       ).catch(() => false));
+    options.trace?.(`project_ready lyrics=${hasLyrics ? "ready" : "unavailable"}`);
     const message = [
       analyzed ? "" : "Chord recognition could not finish. Open the link again to retry.",
       hasLyrics ? "" : "Lyrics are unavailable for this recording.",

@@ -18,6 +18,7 @@ import {
   openAcquisitionJobs,
   type AcquisitionJobs,
 } from "./acquisition-jobs.ts";
+import { acquisitionProofFailureChain } from "./acquisition-proof-diagnostics.ts";
 import { EXPECTED_ALIGNMENT_MANIFEST_SHA256 } from "./alignment-build-metadata.ts";
 import { ALIGNMENT_PACKS } from "./alignment-packs.ts";
 import { inspectAlignmentRuntime, packagedAlignmentRuntimeRoot } from "./alignment-runtime.ts";
@@ -53,6 +54,7 @@ import {
 import { createDesktopWindow, hardenWebContents } from "./shell.ts";
 import { EXPECTED_SIDECAR_MANIFEST_SHA256 } from "./sidecar-build-metadata.ts";
 import { presentDesktopWindow } from "./window-lifecycle.ts";
+import { createYouTubeImportLog } from "./youtube-import-log.ts";
 import { IsolatedYouTubePlayer, isYouTubePlayerSession } from "./youtube-player.ts";
 import { YouTubeService } from "./youtube-service.ts";
 import { openYouTubeSong } from "./youtube-song.ts";
@@ -285,8 +287,10 @@ if (
             : join(app.getAppPath(), "dist/analysis-sidecar/open-chords-analysis"),
           runtimeManifestHash: EXPECTED_SIDECAR_MANIFEST_SHA256,
         };
+        const importLog = createYouTubeImportLog(stateRoot);
         try {
           acquisition = await openAcquisitionJobs({
+            trace: importLog.trace,
             stateRoot,
             network,
             library: projectLibrary,
@@ -304,11 +308,13 @@ if (
           const code =
             error instanceof AcquisitionJobsOpenError ? error.code : "cleanup_unverified";
           if (code === "cleanup_unverified") blockCpuWorkAfterIncompleteCleanup();
+          importLog.trace(`initialization_error=${code}`);
           console.warn(`Acquisition unavailable: ${code}`);
         }
         lyricsDiscovery = await openLyricsDiscovery({ stateRoot, network });
         const metadata = new YouTubeMetadata({ network });
         const songOptions = acquisition && {
+          trace: importLog.trace,
           acquisition,
           library: projectLibrary,
           lyrics: lyricsDiscovery,
@@ -317,7 +323,25 @@ if (
           stateRoot,
         };
         youtube = new YouTubeService({
-          ...(songOptions ? { openSong: (url: string) => openYouTubeSong(songOptions, url) } : {}),
+          openSong: async (url) => {
+            importLog.trace(
+              `import_started platform=${process.platform} arch=${process.arch} policy=${EXPECTED_ACQUISITION_POLICY_SHA256}`,
+            );
+            if (!songOptions) {
+              importLog.trace("importer_unavailable");
+              return { songMessage: "The audio importer is unavailable in this build." };
+            }
+            try {
+              return await openYouTubeSong(songOptions, url);
+            } catch (error) {
+              importLog.trace(`import_error=${acquisitionProofFailureChain(error)}`);
+              throw error;
+            }
+          },
+          openImportLog: async () => {
+            if (await shell.openPath(importLog.path))
+              throw new Error("Import log could not be opened");
+          },
           ...(acquisition ? { acquisition } : {}),
           library: projectLibrary,
           network,

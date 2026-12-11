@@ -313,6 +313,7 @@ export const DesktopResponseSchema = z.discriminatedUnion("type", [
     type: z.literal("youtube.result"),
     projectId: DesktopProjectIdSchema.optional(),
     songMessage: z.string().max(250).optional(),
+    importLogAvailable: z.boolean().optional(),
     acquisitionJobs: z.array(AcquisitionJobSummarySchema).max(100),
     offline: z.boolean(),
     sources: z.array(YouTubeSourceSummarySchema).max(100),

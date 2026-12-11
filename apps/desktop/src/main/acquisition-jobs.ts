@@ -9,6 +9,7 @@ import { z } from "zod";
 import { createAcquiredSnapshot, AcquisitionPublicationUncertain } from "./acquired-snapshots.ts";
 import { type AcquisitionNetwork } from "./acquisition-broker.ts";
 import { copyAcquiredFile } from "./acquisition-files.ts";
+import { acquisitionProofFailureChain } from "./acquisition-proof-diagnostics.ts";
 import {
   openContainedAcquisitionAttempt,
   verifyAcquisitionRuntime,
@@ -103,6 +104,7 @@ export type AcquisitionJobsOptions = {
   runtime?: AcquisitionRuntimeOptions;
   validation?: AcquisitionRuntimeOptions;
   policyHash?: string;
+  trace?: (stage: string) => void;
   networkTransport?: AcquisitionNetwork;
   now?: () => Date;
 };
@@ -317,6 +319,7 @@ export class AcquisitionJobs {
         }
       }
       if (network.offline) reason = "offline";
+      if (reason) this.#options.trace?.(`acquisition_blocked=${reason}`);
       const now = this.#now().toISOString();
       const attempt =
         reason === undefined && runtime && validation && policyHash
@@ -436,11 +439,13 @@ export class AcquisitionJobs {
         try {
           await writePrivateRecord(journal, canonicalSerialize({ decoderId }));
           signal.throwIfAborted();
+          this.#options.trace?.("preparing_extractor");
           extractor = await openContainedAcquisitionAttempt(runtime, workspaceId);
           const acquired = await extractor.run({
             videoId: job.videoId,
             signal,
             ...(this.#options.networkTransport ? { network: this.#options.networkTransport } : {}),
+            ...(this.#options.trace ? { trace: this.#options.trace } : {}),
             onCounters: (value) => {
               counters = {
                 requests: value.requests,
@@ -453,6 +458,7 @@ export class AcquisitionJobs {
           if (acquired.proof || !acquired.format) throw new Error("invalid_acquisition_artifact");
           await this.#stage(job.id, "validating");
           signal.throwIfAborted();
+          this.#options.trace?.("validating_audio");
           decoder = await openAcquisitionValidation(validation, decoderId);
           const canonical = await decoder.validate({
             path: join(extractor.workspace, acquired.artifact.path),
@@ -527,6 +533,7 @@ export class AcquisitionJobs {
           });
           completed = { snapshotId: snapshot.id, sourceId: source.id };
         } catch (error) {
+          this.#options.trace?.(`acquisition_error=${acquisitionProofFailureChain(error)}`);
           if (error instanceof Error && "code" in error && error.code === "cleanup_failure") {
             domainUnsafe = true;
             this.#poisoned = true;
@@ -561,6 +568,9 @@ export class AcquisitionJobs {
     } catch {
       failure = "cleanup_failure";
     }
+    this.#options.trace?.(
+      `acquisition=${failure ?? "succeeded"} requests=${counters.requests} bytes=${counters.responseBytes} elapsed_ms=${Math.round(performance.now() - started)}`,
+    );
     const state = completed ? "succeeded" : failure === "cancelled" ? "cancelled" : "failed";
     return this.#serialize(async () => {
       const current = this.#jobs.find((item) => item.id === job.id)!;

@@ -26,6 +26,7 @@ type YouTubeServiceOptions = {
   metadata: YouTubeMetadata;
   player?: YouTubePlayer;
   openSong?: (url: string) => Promise<{ projectId?: string; songMessage?: string }>;
+  openImportLog?: () => Promise<void>;
   openExternal?: (url: string) => Promise<void>;
 };
 export class YouTubeService {
@@ -61,6 +62,7 @@ export class YouTubeService {
     const { network, metadata, library, player } = this.#options;
     const control = [
       "status",
+      "open_import_log",
       "cancel",
       "set_offline",
       "close_player",
@@ -71,7 +73,12 @@ export class YouTubeService {
     if (!control && this.#busy) throw new Error("YouTube operation is busy");
     if (!control) this.#busy = true;
     try {
+      let attemptedImport = false;
       let song: { projectId?: string; songMessage?: string } | undefined;
+      if (action.type === "open_import_log") {
+        if (!this.#options.openImportLog) throw new Error("Import log unavailable");
+        await this.#options.openImportLog();
+      }
       if (action.type === "open_song") {
         if (network.offline)
           song = { songMessage: "Turn off Offline Mode to import a YouTube song." };
@@ -83,7 +90,10 @@ export class YouTubeService {
           } catch {
             song = { songMessage: "Enter a YouTube video link." };
           }
-          if (!song) song = await this.#options.openSong(action.url);
+          if (!song) {
+            attemptedImport = true;
+            song = await this.#options.openSong(action.url);
+          }
         }
       }
       if (action.type === "acquire") {
@@ -146,6 +156,9 @@ export class YouTubeService {
         });
       return {
         ...song,
+        ...(attemptedImport && !song?.projectId && this.#options.openImportLog
+          ? { importLogAvailable: true }
+          : {}),
         offline: network.offline,
         sources,
         player: (await player?.state()) ?? null,

@@ -154,7 +154,17 @@ static void update_shared_ancestor_traverse(
   PACL current_dacl = nullptr;
   PSECURITY_DESCRIPTOR descriptor = nullptr;
   probe("security_read");
-  DWORD result = GetNamedSecurityInfoW(const_cast<LPWSTR>(path.c_str()), SE_FILE_OBJECT,
+  // SetSecurityInfo on a MAXIMUM_ALLOWED handle updates this directory only.
+  // A named DACL write can instead propagate existing inheritable entries across the user profile.
+  HANDLE directory = CreateFileW(path.c_str(), MAXIMUM_ALLOWED,
+      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+      FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+  DWORD result = directory == INVALID_HANDLE_VALUE ? GetLastError() : ERROR_SUCCESS;
+  BY_HANDLE_FILE_INFORMATION info{};
+  if (result == ERROR_SUCCESS && !GetFileInformationByHandle(directory, &info)) result = GetLastError();
+  if (result == ERROR_SUCCESS && (info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY |
+      FILE_ATTRIBUTE_REPARSE_POINT)) != FILE_ATTRIBUTE_DIRECTORY) result = ERROR_INVALID_DATA;
+  if (result == ERROR_SUCCESS) result = GetSecurityInfo(directory, SE_FILE_OBJECT,
       DACL_SECURITY_INFORMATION, nullptr, nullptr, &current_dacl, nullptr, &descriptor);
   PACL updated_dacl = nullptr;
   if (result == ERROR_SUCCESS && current_dacl != nullptr) {
@@ -167,15 +177,15 @@ static void update_shared_ancestor_traverse(
     access.Trustee.ptstrName = static_cast<LPWSTR>(app_container_sid);
     probe("acl_build");
     result = SetEntriesInAclW(1, &access, current_dacl, &updated_dacl);
-    // Writing even an unchanged DACL can propagate inherited entries through a whole user profile.
     if (result == ERROR_SUCCESS &&
-        (mode != REVOKE_ACCESS || !same_access_entries(current_dacl, updated_dacl))) {
+        !same_access_entries(current_dacl, updated_dacl)) {
       probe("security_write");
-      result = SetNamedSecurityInfoW(const_cast<LPWSTR>(path.c_str()), SE_FILE_OBJECT,
+      result = SetSecurityInfo(directory, SE_FILE_OBJECT,
           DACL_SECURITY_INFORMATION, nullptr, nullptr, updated_dacl, nullptr);
     }
   }
   probe("release");
+  if (directory != INVALID_HANDLE_VALUE) CloseHandle(directory);
   if (updated_dacl != nullptr) LocalFree(updated_dacl);
   if (descriptor != nullptr) LocalFree(descriptor);
   ReleaseMutex(mutex);
@@ -574,6 +584,7 @@ static int prepare(const std::wstring& profile) {
 
 static int launch(int argc, wchar_t** argv, const std::wstring& profile) {
   if (!valid_profile_name(profile)) throw std::runtime_error("profile name");
+  std::cerr << "Native launch phase: profile_lock" << std::endl;
   ScopedProfileLaunchLock profile_lock(profile);
   std::wstring workspace;
   std::wstring runtime_root;
@@ -596,10 +607,13 @@ static int launch(int argc, wchar_t** argv, const std::wstring& profile) {
     FreeSid(sid);
     throw std::runtime_error("path escaped profile");
   }
+  std::cerr << "Native launch phase: runtime_tree" << std::endl;
   reject_reparse_points(workspace);
   reject_reparse_points(runtime_root);
+  std::cerr << "Native launch phase: ancestor_access" << std::endl;
   ScopedAncestorTraverse ancestor_traverse(runtime_root, sid);
 
+  std::cerr << "Native launch phase: process_setup" << std::endl;
   HANDLE job = CreateJobObjectW(nullptr, nullptr);
   if (job == nullptr) throw std::runtime_error("create job");
   set_active_job(job);
@@ -710,6 +724,7 @@ static int launch(int argc, wchar_t** argv, const std::wstring& profile) {
   append_variable(L"USERPROFILE=" + workspace);
   environment.push_back(L'\0');
   PROCESS_INFORMATION process{};
+  std::cerr << "Native launch phase: create_process" << std::endl;
   bool created = CreateProcessW(executable.c_str(), mutable_command.data(), nullptr, nullptr, TRUE,
       CREATE_SUSPENDED | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT |
           EXTENDED_STARTUPINFO_PRESENT,
@@ -722,6 +737,7 @@ static int launch(int argc, wchar_t** argv, const std::wstring& profile) {
     FreeSid(sid);
     throw_last_error("create contained process", create_error);
   }
+  std::cerr << "Native launch phase: verify_process" << std::endl;
   BOOL in_job = FALSE;
   if (!IsProcessInJob(process.hProcess, job, &in_job) || !in_job ||
       !verify_token(process.hProcess, sid)) {

@@ -6,11 +6,30 @@ import { join, resolve } from "node:path";
 import { expect, it } from "vitest";
 
 import { AcquisitionBroker } from "../apps/desktop/src/main/acquisition-broker.ts";
+import { acquisitionProofFailureChain } from "../apps/desktop/src/main/acquisition-proof-diagnostics.ts";
 import { runAcquisitionSession } from "../apps/desktop/src/main/acquisition-session.ts";
+import { SidecarSessionError } from "../apps/desktop/src/main/sidecar-protocol.ts";
 import {
   createUncontainedSpawnLauncherForProof,
   parseSidecarSessionRequest,
 } from "../apps/desktop/src/main/sidecar-session.ts";
+
+it("preserves the native startup timeout when the extractor makes no requests", async () => {
+  const broker = new AcquisitionBroker({ videoId: "3DkDey1Xu8M" });
+  const result = runAcquisitionSession({
+    videoId: "3DkDey1Xu8M",
+    broker,
+    launch: async () => {
+      throw new SidecarSessionError("launch_failure", "private path", {
+        remoteCode: "containment_attestation_timeout",
+      });
+    },
+  });
+  await expect(result.catch(acquisitionProofFailureChain)).resolves.toBe(
+    "worker_failed[launch_failure:containment_attestation_timeout]",
+  );
+  expect(broker.counters().requests).toBe(0);
+});
 
 it("runs the pinned worker's sole request handler with streaming and the real HTTP downloader", async () => {
   const workspace = await mkdtemp(join(tmpdir(), "open-chords-acquisition-proof-"));

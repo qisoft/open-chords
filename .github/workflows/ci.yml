@@ -105,6 +105,8 @@ jobs:
     timeout-minutes: ${{ matrix.os == 'windows-2025' && 90 || 70 }}
     steps:
       - uses: actions/checkout@v6
+        with:
+          fetch-depth: 2
       - uses: actions/setup-node@v6
         with:
           node-version: 24
@@ -227,6 +229,16 @@ jobs:
           archive: false
           retention-days: 7
           if-no-files-found: error
+      - name: Verify a requested live song in the Windows editor
+        if: runner.os == 'Windows' && github.event_name == 'pull_request'
+        shell: bash
+        env:
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          video_id=$(git show -s --format='%(trailers:key=Test-YouTube-Video,valueonly)' "$PR_HEAD")
+          if [[ -z "$video_id" ]]; then exit 0; fi
+          [[ "$video_id" =~ ^[a-zA-Z0-9_-]{11}$ ]]
+          OPEN_CHORDS_LIVE_SONG_ID="$video_id" pnpm exec playwright test tests/packaged/youtube.spec.ts --grep "requested live YouTube song" --retries=0
       - id: syft
         if: github.event_name != 'pull_request'
         uses: anchore/sbom-action/download-syft@v0
