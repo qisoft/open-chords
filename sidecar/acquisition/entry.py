@@ -209,7 +209,13 @@ def acquire(ydl, video_id):
     # Invoke only the built-in progressive HTTP downloader. No downloader selection,
     # external command, merger or postprocessor can be selected by provider data.
     downloader = HttpFD(ydl, {**ydl.params, "continuedl": True, "http_chunk_size": 1024 * 1024})
-    if not downloader.real_download("media.bin", {"url": selected["url"], "ext": selected["ext"], "protocol": "https", "http_headers": selected.get("http_headers", {})}):
+    # The normal download entry point honors the provider's availability timestamp.
+    downloaded, _ = downloader.download("media.bin", {
+        "url": selected["url"], "ext": selected["ext"], "protocol": "https",
+        "http_headers": selected.get("http_headers", {}),
+        "available_at": selected.get("available_at"),
+    })
+    if not downloaded:
         raise ValueError("transfer_failed")
     return {"container": "mp4" if selected["ext"] in ("mp4", "m4a") else "webm", "audioCodec": selected["acodec"], "mimeType": "audio/mp4" if selected["ext"] == "m4a" else "video/webm" if selected["ext"] == "webm" else "video/mp4", "providerFormatId": selected["format_id"]}
 

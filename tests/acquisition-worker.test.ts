@@ -257,7 +257,16 @@ it.each([200, 403])(
     const media = Buffer.alloc(50_000, 42);
     const mediaUrl =
       "https://rr1---sn-abcd.googlevideo.com/videoplayback?id=abc123&itag=18&source=youtube&mime=video%2Fmp4";
+    let mediaAvailableAt = 0;
     const player = {
+      adPlacements: [
+        {
+          adPlacementRenderer: {
+            config: { adPlacementConfig: { kind: "AD_PLACEMENT_KIND_START" } },
+            renderer: { instreamVideoAdRenderer: { playerVars: "length_seconds=2" } },
+          },
+        },
+      ],
       playabilityStatus: { status: "OK" },
       videoDetails: {
         videoId: "aqz-KE-bpKQ",
@@ -291,6 +300,7 @@ it.each([200, 403])(
         resolve: async () => ({ aliases: [], addresses: ["142.250.74.206"] }),
         request: async ({ url }) => {
           destinations.push(url.pathname);
+          if (url.pathname === "/youtubei/v1/player") mediaAvailableAt = performance.now() + 2000;
           if (url.pathname === "/watch")
             return new Response(`var ytInitialPlayerResponse = ${JSON.stringify(player)};`, {
               headers: { "content-type": "text/html" },
@@ -301,7 +311,7 @@ it.each([200, 403])(
             });
           if (url.pathname === "/videoplayback")
             return new Response(status === 200 ? media : null, {
-              status,
+              status: performance.now() < mediaAvailableAt ? 403 : status,
               headers: { "content-type": "video/mp4", "content-length": "50000" },
             });
           return new Response("var placeholder = 1;", {
