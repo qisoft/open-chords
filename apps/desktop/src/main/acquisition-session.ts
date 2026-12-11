@@ -16,8 +16,8 @@ const Ready = z.strictObject({
   sequence: z.literal(0),
   extractor: z.literal("Youtube"),
   handler: z.literal("BrokerRH"),
-  ytDlp: z.literal("2026.07.04"),
-  ejs: z.literal("0.8.0"),
+  ytDlp: z.literal("2026.12.06"),
+  ejs: z.literal("0.9.0"),
   proof: z.boolean(),
 });
 const Open = z.strictObject({

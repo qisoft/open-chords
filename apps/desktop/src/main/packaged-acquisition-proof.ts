@@ -405,7 +405,8 @@ async function runAcquisitionProof(reportStage: (stage: AcquisitionProofStage) =
     };
     const metadata = new YouTubeMetadata({
       network,
-      fetch: async () => Response.json({ title: record.trackName, author_name: record.artistName }),
+      fetch: async () =>
+        Response.json({ title: "Fixture artist - Fixture song.", author_name: "Fixture uploader" }),
     });
     const lyrics = new LyricsDiscovery(network, async (input) => {
       const url = new URL(input instanceof Request ? input.url : input);

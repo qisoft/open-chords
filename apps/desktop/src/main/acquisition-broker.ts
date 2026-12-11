@@ -456,6 +456,8 @@ function permittedUrl(rawUrl: string, videoId: string): URL {
       throw new AcquisitionBrokerError("endpoint_denied");
   } else if (
     url.pathname === "/iframe_api" ||
+    url.pathname === "/tv" ||
+    /^\/s\/player\/[0-9a-fA-F]{8}\/tv-player-ias\.vflset\/tv-player-ias\.js$/u.test(url.pathname) ||
     /^\/s\/player\/[0-9a-fA-F]{8}\/player_ias\.vflset\/en_US\/base\.js$/u.test(url.pathname)
   ) {
     if (url.search) throw new AcquisitionBrokerError("endpoint_denied");
@@ -526,7 +528,7 @@ const PlayerBody = z.strictObject({
   videoId: z.string(),
   context: z.object({
     client: z.object({
-      clientName: z.enum(["WEB", "WEB_SAFARI", "ANDROID_VR"]),
+      clientName: z.enum(["WEB", "WEB_SAFARI", "TVHTML5", "VISIONOS"]),
       clientVersion: TextHeader,
       deviceMake: TextHeader.optional(),
       deviceModel: TextHeader.optional(),

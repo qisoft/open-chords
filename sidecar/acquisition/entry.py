@@ -179,7 +179,7 @@ def parameters():
         "proxy": "", "socket_timeout": 20, "retries": 2, "extractor_retries": 2,
         "noplaylist": True, "allowed_extractors": ["youtube"], "cachedir": False,
         "js_runtimes": {"deno": {"path": str(deno)}}, "remote_components": set(),
-        "extractor_args": {"youtube": {"player_client": ["android_vr"], "player_skip": ["configs", "initial_data"], "skip": ["hls", "dash"]}, "youtube-ejs": {"jitless": ["true"]}},
+        "extractor_args": {"youtube": {"player_skip": ["initial_data"], "skip": ["hls", "dash"]}, "youtube-ejs": {"jitless": ["true"]}},
         "postprocessors": [], "external_downloader": None, "enable_file_urls": False,
         "writesubtitles": False, "writeautomaticsub": False, "writethumbnail": False,
         "writeinfojson": False, "getcomments": False, "max_filesize": 256 * 1024 * 1024,
@@ -236,13 +236,13 @@ def main():
         return 64
     client = Client(start["nonce"])
     try:
-        if version("yt-dlp") != "2026.7.4" or version("yt-dlp-ejs") != "0.8.0":
+        if version("yt-dlp") != "2026.12.06" or version("yt-dlp-ejs") != "0.9.0":
             raise ValueError("component_mismatch")
         selected_format = None
         with BrokeredYoutubeDL(client, parameters()) as ydl:
             if list(ydl._ies) != ["Youtube"] or list(ydl._request_director.handlers) != ["Broker"] or plugin_dirs.value:
                 raise ValueError("configuration_mismatch")
-            client.emit("ready", extractor="Youtube", handler="BrokerRH", ytDlp="2026.07.04", ejs="0.8.0", proof=proof)
+            client.emit("ready", extractor="Youtube", handler="BrokerRH", ytDlp="2026.12.06", ejs="0.9.0", proof=proof)
             if proof:
                 transport_proof(ydl, start["videoId"])
             else:
@@ -262,6 +262,8 @@ def main():
         if isinstance(error, DownloadError):
             description = str(error).lower()
             reason = "bot_check" if "not a bot" in description or "captcha" in description else "provider_unavailable"
+        elif isinstance(error, HTTPError):
+            reason = "provider_unavailable"
         elif isinstance(error, ValueError) and str(error) == "unsupported_delivery":
             reason = "unsupported_delivery"
         client.emit("failure", reason=reason)

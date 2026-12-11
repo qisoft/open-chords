@@ -477,6 +477,8 @@ describe("Acquisition Network Broker", () => {
     for (const path of [
       "/watch?v=aqz-KE-bpKQ&bpctr=9999999999&has_verified=1",
       "/iframe_api",
+      "/tv",
+      "/s/player/012abcde/tv-player-ias.vflset/tv-player-ias.js",
       "/s/player/012abcde/player_ias.vflset/en_US/base.js",
     ]) {
       const response = await broker.open({ url: `https://www.youtube.com${path}`, method: "GET" });
@@ -485,6 +487,8 @@ describe("Acquisition Network Broker", () => {
     for (const path of [
       "/",
       "/channel/secret",
+      "/tv?url=secret",
+      "/s/player/012abcde/tv-player-ias.vflset/other.js",
       "/s/player/012abcde/evil.js",
       "/iframe_api?url=secret",
       "/watch?v=aqz-KE-bpKQ&bpctr=1",
@@ -493,7 +497,7 @@ describe("Acquisition Network Broker", () => {
         broker.open({ url: `https://www.youtube.com${path}`, method: "GET" }),
       ).rejects.toMatchObject({ code: "endpoint_denied" });
     }
-    expect(broker.counters().requests).toBe(3);
+    expect(broker.counters().requests).toBe(5);
     await broker.close();
   });
   it("admits only bounded credential-free player requests for the selected video", async () => {

@@ -250,111 +250,122 @@ it("fails closed on a bot check from the real Youtube extractor without a media 
   }
 }, 20000);
 
-it("extracts one progressive object with the pinned Youtube extractor and no manifest fetch", async () => {
-  const workspace = await mkdtemp(join(tmpdir(), "open-chords-acquisition-extract-"));
-  const media = Buffer.alloc(50_000, 42);
-  const mediaUrl =
-    "https://rr1---sn-abcd.googlevideo.com/videoplayback?id=abc123&itag=18&source=youtube&mime=video%2Fmp4";
-  const player = {
-    playabilityStatus: { status: "OK" },
-    videoDetails: {
+it.each([200, 403])(
+  "handles progressive media HTTP %i with the pinned extractor",
+  async (status) => {
+    const workspace = await mkdtemp(join(tmpdir(), "open-chords-acquisition-extract-"));
+    const media = Buffer.alloc(50_000, 42);
+    const mediaUrl =
+      "https://rr1---sn-abcd.googlevideo.com/videoplayback?id=abc123&itag=18&source=youtube&mime=video%2Fmp4";
+    const player = {
+      playabilityStatus: { status: "OK" },
+      videoDetails: {
+        videoId: "aqz-KE-bpKQ",
+        title: "Synthetic authorized fixture",
+        lengthSeconds: "3",
+        isLiveContent: false,
+      },
+      streamingData: {
+        formats: [
+          {
+            itag: 18,
+            url: mediaUrl,
+            mimeType: 'video/mp4; codecs="avc1.42001E, mp4a.40.2"',
+            contentLength: "50000",
+            bitrate: 100000,
+            width: 320,
+            height: 180,
+            quality: "small",
+            audioQuality: "AUDIO_QUALITY_LOW",
+            approxDurationMs: "3000",
+          },
+        ],
+        hlsManifestUrl: "https://manifest.googlevideo.com/api/manifest/hls/forbidden",
+        dashManifestUrl: "https://manifest.googlevideo.com/api/manifest/dash/forbidden",
+      },
+    };
+    const destinations: string[] = [];
+    const broker = new AcquisitionBroker({
       videoId: "aqz-KE-bpKQ",
-      title: "Synthetic authorized fixture",
-      lengthSeconds: "3",
-      isLiveContent: false,
-    },
-    streamingData: {
-      formats: [
-        {
-          itag: 18,
-          url: mediaUrl,
-          mimeType: 'video/mp4; codecs="avc1.42001E, mp4a.40.2"',
-          contentLength: "50000",
-          bitrate: 100000,
-          width: 320,
-          height: 180,
-          quality: "small",
-          audioQuality: "AUDIO_QUALITY_LOW",
-          approxDurationMs: "3000",
+      network: {
+        resolve: async () => ({ aliases: [], addresses: ["142.250.74.206"] }),
+        request: async ({ url }) => {
+          destinations.push(url.pathname);
+          if (url.pathname === "/watch")
+            return new Response(`var ytInitialPlayerResponse = ${JSON.stringify(player)};`, {
+              headers: { "content-type": "text/html" },
+            });
+          if (url.pathname === "/youtubei/v1/player")
+            return new Response(JSON.stringify(player), {
+              headers: { "content-type": "application/json" },
+            });
+          if (url.pathname === "/videoplayback")
+            return new Response(status === 200 ? media : null, {
+              status,
+              headers: { "content-type": "video/mp4", "content-length": "50000" },
+            });
+          return new Response("var placeholder = 1;", {
+            headers: { "content-type": "text/javascript" },
+          });
         },
-      ],
-      hlsManifestUrl: "https://manifest.googlevideo.com/api/manifest/hls/forbidden",
-      dashManifestUrl: "https://manifest.googlevideo.com/api/manifest/dash/forbidden",
-    },
-  };
-  const destinations: string[] = [];
-  const broker = new AcquisitionBroker({
-    videoId: "aqz-KE-bpKQ",
-    network: {
-      resolve: async () => ({ aliases: [], addresses: ["142.250.74.206"] }),
-      request: async ({ url }) => {
-        destinations.push(url.pathname);
-        if (url.pathname === "/watch")
-          return new Response(`var ytInitialPlayerResponse = ${JSON.stringify(player)};`, {
-            headers: { "content-type": "text/html" },
-          });
-        if (url.pathname === "/youtubei/v1/player")
-          return new Response(JSON.stringify(player), {
-            headers: { "content-type": "application/json" },
-          });
-        if (url.pathname === "/videoplayback")
-          return new Response(media, {
-            headers: { "content-type": "video/mp4", "content-length": "50000" },
-          });
-        return new Response("var placeholder = 1;", {
-          headers: { "content-type": "text/javascript" },
-        });
       },
-    },
-  });
-  const launcher = createUncontainedSpawnLauncherForProof({
-    executablePath:
-      process.env.OPEN_CHORDS_ACQUISITION_PYTHON ??
-      resolve(
-        "dist/acquisition-runtime/open-chords-acquisition",
-        process.platform === "win32" ? "open-chords-acquisition.exe" : "open-chords-acquisition",
-      ),
-    args: [
-      ...(process.env.OPEN_CHORDS_ACQUISITION_PYTHON
-        ? [resolve("sidecar/acquisition/entry.py")]
-        : []),
-      "--acquire",
-    ],
-    cwd: workspace,
-    env: {},
-  });
-  try {
-    const result = await runAcquisitionSession({
-      videoId: "aqz-KE-bpKQ",
-      broker,
-      launch: (signal) =>
-        launcher.launch(
-          parseSidecarSessionRequest({
-            jobId: "extract",
-            requestId: "extract",
-            nonce: "launch",
-            manifestHash: "a".repeat(64),
-            timeoutMs: 15000,
-          }),
-          signal,
+    });
+    const launcher = createUncontainedSpawnLauncherForProof({
+      executablePath:
+        process.env.OPEN_CHORDS_ACQUISITION_PYTHON ??
+        resolve(
+          "dist/acquisition-runtime/open-chords-acquisition",
+          process.platform === "win32" ? "open-chords-acquisition.exe" : "open-chords-acquisition",
         ),
+      args: [
+        ...(process.env.OPEN_CHORDS_ACQUISITION_PYTHON
+          ? [resolve("sidecar/acquisition/entry.py")]
+          : []),
+        "--acquire",
+      ],
+      cwd: workspace,
+      env: {},
     });
-    expect(result).toMatchObject({
-      proof: false,
-      artifact: {
-        path: "media.bin",
-        bytes: 50000,
-        sha256: createHash("sha256").update(media).digest("hex"),
-      },
-    });
-    expect(await readFile(join(workspace, "media.bin"))).toEqual(media);
-    expect(destinations.filter((path) => path === "/videoplayback")).toHaveLength(1);
-    expect(destinations.some((path) => path.includes("manifest"))).toBe(false);
-  } finally {
-    await broker.close();
-    await rm(workspace, { recursive: true, force: true });
-  }
-}, 20000);
+    try {
+      const completion = runAcquisitionSession({
+        videoId: "aqz-KE-bpKQ",
+        broker,
+        launch: (signal) =>
+          launcher.launch(
+            parseSidecarSessionRequest({
+              jobId: "extract",
+              requestId: "extract",
+              nonce: "launch",
+              manifestHash: "a".repeat(64),
+              timeoutMs: 15000,
+            }),
+            signal,
+          ),
+      });
+      const outcome = await completion.catch((error: unknown) => error);
+      const downloaded = await readFile(join(workspace, "media.bin")).catch((error: unknown) => {
+        if (error instanceof Error && "code" in error && error.code === "ENOENT") return null;
+        throw error;
+      });
+      const success = {
+        proof: false,
+        artifact: {
+          path: "media.bin",
+          bytes: media.length,
+          sha256: createHash("sha256").update(media).digest("hex"),
+        },
+      };
+      expect(outcome).toMatchObject(status === 200 ? success : { code: "provider_unavailable" });
+      expect(downloaded).toEqual(status === 200 ? media : null);
+      expect(destinations.filter((path) => path === "/videoplayback")).toHaveLength(1);
+      expect(destinations.some((path) => path.includes("manifest"))).toBe(false);
+    } finally {
+      await broker.close();
+      await rm(workspace, { recursive: true, force: true });
+    }
+  },
+  20000,
+);
 
 it("cancels a worker waiting for the broker and reaps it before returning", async () => {
   const workspace = await mkdtemp(join(tmpdir(), "open-chords-acquisition-cancel-"));

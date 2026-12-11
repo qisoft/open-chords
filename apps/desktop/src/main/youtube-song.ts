@@ -118,8 +118,11 @@ async function importLyrics(
   const candidates = await discovery
     .search({ provider: "youtube", query: videoId }, generation, projectId)
     .catch(() => []);
-  const artist = uploader?.replace(/\s+- Topic$/iu, "").trim();
-  const track = title?.trim();
+  // Music channels name the artist in the channel. Other uploaders often
+  // supply the artist and track together in the video title.
+  const credit = uploader?.endsWith(" - Topic") ? null : title?.match(/^(.+?)\s+[-–—]\s+(.+)$/u);
+  const artist = credit?.[1]?.trim() ?? uploader?.replace(/\s+- Topic$/iu, "").trim();
+  const track = (credit?.[2] ?? title)?.trim().replace(/\.+$/u, "").trim();
   const caption = candidates[0];
   let selection = caption
     ? await discovery.select(caption.id, generation, projectId).catch(() => undefined)
@@ -177,11 +180,13 @@ export async function openYouTubeSong(
             songMessage:
               completed.reason === "bot_check"
                 ? "YouTube requires sign-in for this recording."
-                : completed.reason === "offline"
-                  ? "Turn off Offline Mode to import a YouTube song."
-                  : "Could not import the audio from YouTube (" +
-                    (completed.reason ?? completed.state).replaceAll("_", " ") +
-                    ").",
+                : completed.reason === "provider_unavailable"
+                  ? "YouTube did not make the audio available for import."
+                  : completed.reason === "offline"
+                    ? "Turn off Offline Mode to import a YouTube song."
+                    : "Could not import the audio from YouTube (" +
+                      (completed.reason ?? completed.state).replaceAll("_", " ") +
+                      ").",
           };
         const metadata = await options.metadata.observe(url).catch(() => undefined);
         if (metadata) await options.library.observeYouTubeSource(videoId, metadata.observation);
