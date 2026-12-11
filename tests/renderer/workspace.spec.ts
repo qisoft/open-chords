@@ -1107,11 +1107,9 @@ test("practice Play starts at the loop boundary and count-in is cancellable by k
   try {
     const page = await application.firstWindow();
     await expect(page.getByText("Verified local playback", { exact: true })).toBeVisible();
-    await page.getByRole("button", { name: "Open YouTube video", exact: true }).click();
-    const sourceDialog = page.getByRole("dialog", { name: "YouTube source", exact: true });
-    await sourceDialog.focus();
-    await sourceDialog.press("Space");
-    await page.keyboard.press("Escape");
+    const songUrl = page.getByLabel("YouTube video URL");
+    await songUrl.focus();
+    await songUrl.press("Space");
     expect(
       await page
         .locator("main.workspace audio")

@@ -24,7 +24,7 @@ const libraryNames = [
 const categories = {
   projects: {
     label: "Projects, revisions, Library Trash and Source records (irreplaceable)",
-    names: [LOCATION],
+    names: [LOCATION, "imported-songs", "song-analysis"],
   },
   models: {
     label: "Installed language packs and models (can be downloaded again)",

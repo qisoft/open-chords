@@ -582,6 +582,7 @@ export class LocalMediaService {
   }
 
   createProject(input: {
+    song?: { projectId: string; videoId: string; title: string };
     capabilityId: string;
     endSourceSample: number;
     generationId: string;
@@ -595,6 +596,7 @@ export class LocalMediaService {
   }
 
   async #createProject(input: {
+    song?: { projectId: string; videoId: string; title: string };
     capabilityId: string;
     endSourceSample: number;
     generationId: string;
@@ -683,12 +685,18 @@ export class LocalMediaService {
         },
         sources: [{ ...source, locators: [...source.locators, locator] }],
       });
-      const projectId = opaqueId("project");
+      const projectId = input.song?.projectId ?? opaqueId("project");
       const envelope = buildUnanalyzedProjectEnvelope({
         durationSamples: input.endSourceSample - input.startSourceSample,
         projectId,
         sampleRate: capability.sampleRate,
       });
+      if (input.song) {
+        envelope.payload.extensions["openchords.youtube"] = {
+          videoId: input.song.videoId,
+          title: input.song.title,
+        };
+      }
       cleanupQueued = true;
       const created = await this.#capabilities.publishIfActive(
         input.generationId,

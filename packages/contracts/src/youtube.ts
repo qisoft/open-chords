@@ -3,6 +3,7 @@ const playbackSession = { sessionId: z.string().regex(/^playback_[a-f0-9]{32}$/)
 
 export const YouTubeActionSchema = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("status") }),
+  z.strictObject({ type: z.literal("open_song"), url: z.string().min(1).max(4096) }),
   z.strictObject({ type: z.literal("acquire"), url: z.string().min(1).max(4096) }),
   z.strictObject({ type: z.literal("cancel_acquisition"), jobId: z.string().uuid() }),
   z.strictObject({ type: z.literal("clear_acquisition_history") }),

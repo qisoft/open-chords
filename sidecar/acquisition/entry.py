@@ -179,7 +179,7 @@ def parameters():
         "proxy": "", "socket_timeout": 20, "retries": 2, "extractor_retries": 2,
         "noplaylist": True, "allowed_extractors": ["youtube"], "cachedir": False,
         "js_runtimes": {"deno": {"path": str(deno)}}, "remote_components": set(),
-        "extractor_args": {"youtube": {"player_client": ["web"], "player_skip": ["configs", "initial_data"], "skip": ["hls", "dash"]}, "youtube-ejs": {"jitless": ["true"]}},
+        "extractor_args": {"youtube": {"player_client": ["android_vr"], "player_skip": ["configs", "initial_data"], "skip": ["hls", "dash"]}, "youtube-ejs": {"jitless": ["true"]}},
         "postprocessors": [], "external_downloader": None, "enable_file_urls": False,
         "writesubtitles": False, "writeautomaticsub": False, "writethumbnail": False,
         "writeinfojson": False, "getcomments": False, "max_filesize": 256 * 1024 * 1024,
@@ -208,7 +208,7 @@ def acquire(ydl, video_id):
     selected = (audio or combined)[0]
     # Invoke only the built-in progressive HTTP downloader. No downloader selection,
     # external command, merger or postprocessor can be selected by provider data.
-    downloader = HttpFD(ydl, {**ydl.params, "continuedl": True})
+    downloader = HttpFD(ydl, {**ydl.params, "continuedl": True, "http_chunk_size": 1024 * 1024})
     if not downloader.real_download("media.bin", {"url": selected["url"], "ext": selected["ext"], "protocol": "https", "http_headers": selected.get("http_headers", {})}):
         raise ValueError("transfer_failed")
     return {"container": "mp4" if selected["ext"] in ("mp4", "m4a") else "webm", "audioCodec": selected["acodec"], "mimeType": "audio/mp4" if selected["ext"] == "m4a" else "video/webm" if selected["ext"] == "webm" else "video/mp4", "providerFormatId": selected["format_id"]}

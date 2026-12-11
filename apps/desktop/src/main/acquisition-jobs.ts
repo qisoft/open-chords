@@ -8,6 +8,7 @@ import { z } from "zod";
 
 import { createAcquiredSnapshot, AcquisitionPublicationUncertain } from "./acquired-snapshots.ts";
 import { type AcquisitionNetwork } from "./acquisition-broker.ts";
+import { copyAcquiredFile } from "./acquisition-files.ts";
 import {
   openContainedAcquisitionAttempt,
   verifyAcquisitionRuntime,
@@ -283,7 +284,7 @@ export class AcquisitionJobs {
       });
     await this.#persist(this.#jobs);
   }
-  async start(raw: { url: string }): Promise<AcquisitionJob> {
+  async start(raw: { url: string }, editorRecordingPath?: string): Promise<AcquisitionJob> {
     let videoId: string;
     try {
       const input = z.strictObject({ url: z.string().max(4096) }).parse(raw);
@@ -345,7 +346,7 @@ export class AcquisitionJobs {
       await this.#persist([...this.#jobs, job]);
       this.#jobs.push(job);
       if (attempt) {
-        const done = this.#run(job, attempt, abort.signal).finally(() =>
+        const done = this.#run(job, attempt, abort.signal, editorRecordingPath).finally(() =>
           this.#active.delete(job.id),
         );
         this.#active.set(job.id, { abort, done });
@@ -400,6 +401,7 @@ export class AcquisitionJobs {
     job: AcquisitionJob,
     attempt: z.infer<typeof Attempt>,
     signal: AbortSignal,
+    editorRecordingPath?: string,
   ): Promise<AcquisitionJob> {
     const { runtime, validation, library, policyHash } = this.#options;
     if (!runtime || !validation || !library || !policyHash)
@@ -508,6 +510,12 @@ export class AcquisitionJobs {
             },
           });
           await this.#stage(job.id, "publishing");
+          if (editorRecordingPath) {
+            await copyAcquiredFile(canonical.path, editorRecordingPath, {
+              bytes: canonical.byteSize,
+              sha256: canonical.byteFingerprint.slice(7),
+            });
+          }
           const source = await library.publishYouTubeSnapshot({
             snapshot,
             mediaPath: canonical.acquiredPath,

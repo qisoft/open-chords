@@ -526,8 +526,13 @@ const PlayerBody = z.strictObject({
   videoId: z.string(),
   context: z.object({
     client: z.object({
-      clientName: z.enum(["WEB", "WEB_SAFARI"]),
+      clientName: z.enum(["WEB", "WEB_SAFARI", "ANDROID_VR"]),
       clientVersion: TextHeader,
+      deviceMake: TextHeader.optional(),
+      deviceModel: TextHeader.optional(),
+      androidSdkVersion: z.number().int().min(1).max(200).optional(),
+      osName: TextHeader.optional(),
+      osVersion: TextHeader.optional(),
       hl: TextHeader.optional(),
       gl: TextHeader.optional(),
       visitorData: TextHeader.optional(),

@@ -174,7 +174,10 @@ export class LocalAnalysisService {
     projectId: string;
     recipe: AnalysisRecipe;
   }): Promise<ReturnType<AnalysisJobs["get"]>> {
-    const job = await this.submitProject(input);
+    let job = await this.submitProject(input);
+    if (job.state === "retryable" || job.state === "cancelled")
+      job = await this.#jobs.retry(job.id);
+    if (job.state === "awaiting_confirmation") job = await this.#jobs.confirmQueued(job.id);
     if (job.state === "queued") await this.#jobs.runNext();
     return this.#jobs.get(job.id);
   }

@@ -105,6 +105,10 @@ function App() {
       />
     );
   }
+  const openSong = async (id: string, message?: string) => {
+    await projectStore.open(id);
+    setError(message ?? null);
+  };
   if (committed.kind === "ready")
     return (
       <>
@@ -120,7 +124,7 @@ function App() {
               <ManualUpdates api={api} />
             </>
           }
-          {...(!busy ? { onChooseLocal: () => void chooseLocalRecording() } : {})}
+          onOpenSong={openSong}
           snapshot={committed.snapshot}
         />
       </>
@@ -130,14 +134,7 @@ function App() {
       busy={busy || committed.kind === "loading"}
       error={committed.kind === "error" ? committed.message : error}
       onChoose={() => void chooseLocalRecording()}
-      youtube={
-        <YouTubeSource
-          api={api}
-          {...(!busy && committed.kind !== "loading"
-            ? { onChooseLocal: () => void chooseLocalRecording() }
-            : {})}
-        />
-      }
+      youtube={<YouTubeSource api={api} onOpenSong={openSong} />}
     >
       {importTool}
       <details className="start-settings">

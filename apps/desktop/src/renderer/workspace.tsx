@@ -47,14 +47,19 @@ import { YouTubeSource } from "./youtube-source.tsx";
 export function ProjectWorkspace({
   api,
   libraryTools,
-  onChooseLocal,
+  onOpenSong,
   snapshot,
 }: {
   api: OpenChordsDesktopApi;
   libraryTools?: ReactNode;
   snapshot: ProjectSnapshotResponse;
-  onChooseLocal?: () => void;
+  onOpenSong: (id: string, message?: string) => Promise<void>;
 }) {
+  const song = snapshot.project.extensions["openchords.youtube"];
+  const songTitle =
+    song && typeof song === "object" && "title" in song && typeof song.title === "string"
+      ? song.title
+      : null;
   const timeline = useMemo(() => buildWorkspaceTimeline(snapshot.project), [snapshot.project]);
   const content = useMemo(() => buildWorkspaceContent(snapshot.project), [snapshot.project]);
   const [playback, setPlayback] = useState<MediaPlaybackResponse | null>(null);
@@ -99,11 +104,11 @@ export function ProjectWorkspace({
   });
 
   useEffect(() => {
-    document.title = `${snapshot.project.id} · Local Project · Open Chords`;
+    document.title = `${songTitle ?? `${snapshot.project.id} · Local Project`} · Open Chords`;
     return () => {
       document.title = "Open Chords";
     };
-  }, [snapshot.project.id]);
+  }, [snapshot.project.id, songTitle]);
 
   useEffect(() => {
     if (regionState.selectedRegionId !== selectedRegionId) {
@@ -288,8 +293,8 @@ export function ProjectWorkspace({
       <header className="workspace-header">
         <div>
           <p className="eyebrow">Committed Project</p>
-          <h1 id="workspace-heading">Local Project</h1>
-          <p className="project-identity">{snapshot.project.id}</p>
+          <h1 id="workspace-heading">{songTitle ?? "Local Project"}</h1>
+          {!songTitle && <p className="project-identity">{snapshot.project.id}</p>}
         </div>
         <div className="project-facts">
           <span>{formatDuration(timeline.durationSamples, snapshot.project.sampleRate)}</span>
@@ -301,7 +306,7 @@ export function ProjectWorkspace({
         <ExportProject api={api} snapshot={snapshot} />
         {libraryTools}
         <ModelPacks api={api} />
-        <YouTubeSource api={api} {...(onChooseLocal ? { onChooseLocal } : {})} />
+        <YouTubeSource api={api} onOpenSong={onOpenSong} />
       </header>
 
       <section className="timeline-section" aria-labelledby="timeline-heading">

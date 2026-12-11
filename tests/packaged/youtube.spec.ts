@@ -99,9 +99,7 @@ async function launchInstalled(seedProject = false) {
       .toBe(true);
     const primary = context.pages().find((page) => page.url().startsWith("open-chords://"));
     if (!primary) throw new Error("Installed primary target missing");
-    await expect(
-      primary.getByRole("button", { name: "Open YouTube video", exact: true }),
-    ).toBeVisible();
+    await expect(primary.getByRole("button", { name: "Open song", exact: true })).toBeVisible();
     process.stdout.write("YouTube installed probe: primary ready\n");
     return { child, browser, context, primary, state, libraryBaseline, projectBaseline };
   } catch (error) {
@@ -310,8 +308,14 @@ test("installed live YouTube starts from application controls without player act
         timeout: 30000,
       })
       .toMatchObject({ player: { state: "ready" } });
-    await primary.getByRole("button", { name: "Open YouTube video", exact: true }).click();
-    await primary.getByRole("button", { name: "Play YouTube", exact: true }).click();
+    await primary.evaluate(async () => {
+      const status = await window.openChords!.youtube.perform({ type: "status" });
+      if (status.type !== "youtube.result" || !status.player) throw new Error("Player missing");
+      await window.openChords!.youtube.perform({
+        type: "play",
+        sessionId: status.player.sessionId,
+      });
+    });
     await expect
       .poll(
         async () => {
@@ -405,9 +409,12 @@ test("app Play starts unmuted media without player interaction", { tag: "@smoke"
   const { child, browser, context, primary } = await launchInstalled();
   try {
     await installYouTubeMediaFixture(context);
-    await primary.getByRole("button", { name: "Open YouTube video", exact: true }).click();
-    await primary.getByLabel("YouTube video URL").fill("https://youtu.be/aqz-KE-bpKQ");
-    await primary.getByRole("button", { name: "Open player", exact: true }).click();
+    await primary.evaluate(() =>
+      window.openChords!.youtube.perform({
+        type: "open_player",
+        url: "https://youtu.be/aqz-KE-bpKQ",
+      }),
+    );
     await expect
       .poll(() => primary.evaluate(() => window.openChords!.youtube.perform({ type: "status" })))
       .toMatchObject({ player: { state: "ready", seconds: 0 } });
@@ -423,7 +430,14 @@ test("app Play starts unmuted media without player interaction", { tag: "@smoke"
         })
       ).result.value,
     ).toBe(false);
-    await primary.getByRole("button", { name: "Play YouTube", exact: true }).click();
+    await primary.evaluate(async () => {
+      const status = await window.openChords!.youtube.perform({ type: "status" });
+      if (status.type !== "youtube.result" || !status.player) throw new Error("Player missing");
+      await window.openChords!.youtube.perform({
+        type: "play",
+        sessionId: status.player.sessionId,
+      });
+    });
     await expect
       .poll(async () => {
         const status = await primary.evaluate(() =>

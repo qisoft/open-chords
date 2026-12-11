@@ -19,6 +19,7 @@ import { acquisitionProofFailureChain } from "./acquisition-proof-diagnostics.ts
 import { ACQUISITION_PROOF_MEDIA, oversizedDurationFixture } from "./acquisition-proof-fixture.ts";
 import { openContainedAcquisitionAttempt } from "./acquisition-runtime.ts";
 import { EXPECTED_CONTAINMENT_MANIFEST_SHA256 } from "./containment-build-metadata.ts";
+import { LyricsDiscovery } from "./lyrics-discovery.ts";
 import { openNetworkMode } from "./network-mode.ts";
 import { proveInitializationCleanupRecovery } from "./packaged-acquisition-fault-proof.ts";
 import { proveAcquisitionFailureHistoryReopen } from "./packaged-acquisition-history-proof.ts";
@@ -29,6 +30,8 @@ import { canonicalWavFixture } from "./packaged-sidecar-proof.ts";
 import { ProjectOwnedRecordsSchema } from "./project-library-records.ts";
 import { openProjectLibrary } from "./project-library.ts";
 import { EXPECTED_SIDECAR_MANIFEST_SHA256 } from "./sidecar-build-metadata.ts";
+import { openYouTubeSong } from "./youtube-song.ts";
+import { YouTubeMetadata } from "./youtube-source.ts";
 
 type AcquisitionProofStage =
   | "application_ready"
@@ -49,6 +52,7 @@ type AcquisitionProofStage =
   | "network_reset"
   | "start_cancellation"
   | "initialization_cleanup"
+  | "song_import"
   | "result_writing"
   | "complete";
 
@@ -189,7 +193,7 @@ async function runAcquisitionProof(reportStage: (stage: AcquisitionProofStage) =
         transportCalls.dns++;
         return { aliases: [], addresses: ["142.250.74.206"] };
       },
-      request: async ({ url }) => {
+      request: async ({ url, headers }) => {
         transportCalls.http++;
         const responseMedia = mismatchedMedia
           ? canonicalWavFixture()
@@ -217,6 +221,11 @@ async function runAcquisitionProof(reportStage: (stage: AcquisitionProofStage) =
           return new Response(JSON.stringify(currentPlayer), {
             headers: { "content-type": "application/json" },
           });
+        if (url.pathname === "/videoplayback") {
+          const range = /^bytes=(\d+)-(\d+)$/.exec(headers.range ?? "");
+          if (!range || Number(range[2]) - Number(range[1]) >= 1024 * 1024)
+            return new Response(null, { status: 403 });
+        }
         if (url.pathname === "/videoplayback" && stallMedia)
           return new Response(
             new ReadableStream<Uint8Array>({
@@ -379,6 +388,54 @@ async function runAcquisitionProof(reportStage: (stage: AcquisitionProofStage) =
   const offlineReopen = await proveOfflineAcquisitionReopen(jobOptions);
   reportStage("network_reset");
   await network.setOffline(false);
+  reportStage("song_import");
+  stallMedia = false;
+  const songJobs = await openAcquisitionJobs(jobOptions);
+  let editorSongReady = false;
+  try {
+    const record = {
+      id: 1,
+      trackName: "Fixture song",
+      artistName: "Fixture artist",
+      albumName: null,
+      duration: null,
+      instrumental: false,
+      syncedLyrics: null,
+      plainLyrics: "Fixture line",
+    };
+    const metadata = new YouTubeMetadata({
+      network,
+      fetch: async () => Response.json({ title: record.trackName, author_name: record.artistName }),
+    });
+    const lyrics = new LyricsDiscovery(network, async (input) => {
+      const url = new URL(input instanceof Request ? input.url : input);
+      if (url.hostname !== "lrclib.net") return new Response("", { status: 404 });
+      return Response.json(url.pathname === "/api/search" ? [record] : record);
+    });
+    try {
+      const song = await openYouTubeSong(
+        {
+          stateRoot,
+          library,
+          acquisition: songJobs,
+          runtime: jobOptions.validation!,
+          lyrics,
+          metadata,
+        },
+        "https://youtu.be/aqz-KE-bpKQ",
+      );
+      const project = song.projectId ? await library.getSnapshot(song.projectId) : null;
+      editorSongReady =
+        !!project?.project.activeView?.analysisRevisionId &&
+        project.project.lyricsDocuments.some((d) => d.text === "Fixture line");
+      if (!editorSongReady) throw new Error("song_project_missing_analysis_or_lyrics");
+    } finally {
+      metadata.close();
+      lyrics.cancel();
+    }
+  } finally {
+    await songJobs.close();
+  }
   reportStage("start_cancellation");
   const startCancellation = await proveAcquisitionStartCancellation(jobOptions);
   reportStage("initialization_cleanup");
@@ -393,6 +450,7 @@ async function runAcquisitionProof(reportStage: (stage: AcquisitionProofStage) =
       activeStreams: result.counters.activeStreams,
       workspaceRemoved: removed,
       snapshotPublished,
+      editorSongReady,
       snapshotReopened,
       snapshotProjectCompatible,
       jobState: job.state,

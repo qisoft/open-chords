@@ -55,6 +55,7 @@ import { EXPECTED_SIDECAR_MANIFEST_SHA256 } from "./sidecar-build-metadata.ts";
 import { presentDesktopWindow } from "./window-lifecycle.ts";
 import { IsolatedYouTubePlayer, isYouTubePlayerSession } from "./youtube-player.ts";
 import { YouTubeService } from "./youtube-service.ts";
+import { openYouTubeSong } from "./youtube-song.ts";
 import { YouTubeMetadata } from "./youtube-source.ts";
 
 if (
@@ -277,6 +278,13 @@ if (
             ? { bridgePath: join(process.resourcesPath, "../MacOS/open-chords-containment-bridge") }
             : {}),
         };
+        const validationRuntime = {
+          ...acquisitionContainment,
+          runtimeRoot: app.isPackaged
+            ? join(packagedNativeRoot, "open-chords-analysis")
+            : join(app.getAppPath(), "dist/analysis-sidecar/open-chords-analysis"),
+          runtimeManifestHash: EXPECTED_SIDECAR_MANIFEST_SHA256,
+        };
         try {
           acquisition = await openAcquisitionJobs({
             stateRoot,
@@ -290,13 +298,7 @@ if (
                 : join(app.getAppPath(), "dist/acquisition-runtime/open-chords-acquisition"),
               runtimeManifestHash: EXPECTED_ACQUISITION_MANIFEST_SHA256,
             },
-            validation: {
-              ...acquisitionContainment,
-              runtimeRoot: app.isPackaged
-                ? join(packagedNativeRoot, "open-chords-analysis")
-                : join(app.getAppPath(), "dist/analysis-sidecar/open-chords-analysis"),
-              runtimeManifestHash: EXPECTED_SIDECAR_MANIFEST_SHA256,
-            },
+            validation: validationRuntime,
           });
         } catch (error) {
           const code =
@@ -304,11 +306,22 @@ if (
           if (code === "cleanup_unverified") blockCpuWorkAfterIncompleteCleanup();
           console.warn(`Acquisition unavailable: ${code}`);
         }
+        lyricsDiscovery = await openLyricsDiscovery({ stateRoot, network });
+        const metadata = new YouTubeMetadata({ network });
+        const songOptions = acquisition && {
+          acquisition,
+          library: projectLibrary,
+          lyrics: lyricsDiscovery,
+          metadata,
+          runtime: validationRuntime,
+          stateRoot,
+        };
         youtube = new YouTubeService({
+          ...(songOptions ? { openSong: (url: string) => openYouTubeSong(songOptions, url) } : {}),
           ...(acquisition ? { acquisition } : {}),
           library: projectLibrary,
           network,
-          metadata: new YouTubeMetadata({ network }),
+          metadata,
           player: new IsolatedYouTubePlayer(),
           openExternal: (url) => shell.openExternal(url),
         });
@@ -319,7 +332,6 @@ if (
           arch: process.arch,
           openExternal: (url) => shell.openExternal(url),
         });
-        lyricsDiscovery = await openLyricsDiscovery({ stateRoot, network });
         const runtimeRoot = app.isPackaged
           ? packagedAlignmentRuntimeRoot(process.resourcesPath)
           : join(app.getAppPath(), "dist/alignment-runtime/open-chords-alignment");
