@@ -183,8 +183,9 @@ it("temporarily grants only the exact profile SID traversal on shared ancestors"
     source.indexOf("static void update_shared_ancestor_traverse"),
     source.indexOf("class ScopedProfileLaunchLock"),
   );
-  expect(ancestorUpdate).toContain("CreateFileW(path.c_str(), MAXIMUM_ALLOWED,");
-  expect(ancestorUpdate).toContain("SetSecurityInfo(directory, SE_FILE_OBJECT,");
+  expect(ancestorUpdate).toContain("READ_CONTROL | WRITE_DAC | FILE_READ_ATTRIBUTES");
+  expect(ancestorUpdate).not.toContain("MAXIMUM_ALLOWED");
+  expect(source).toContain("SetKernelObjectSecurity(directory, DACL_SECURITY_INFORMATION,");
   expect(ancestorUpdate).not.toContain("SetNamedSecurityInfoW");
   expect(source).toContain("access.grfAccessPermissions = FILE_TRAVERSE");
   expect(source).toContain("update_shared_ancestor_traverse(paths_[index], sid_, SET_ACCESS)");

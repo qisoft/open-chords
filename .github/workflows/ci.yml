@@ -190,6 +190,17 @@ jobs:
         if: runner.os == 'Windows'
         shell: msys2 {0}
         run: echo "$(cygpath -w /ucrt64/bin)" >> "$GITHUB_PATH"
+      - name: Check importer startup and cleanup with an open Windows directory
+        if: runner.os == 'Windows'
+        shell: msys2 {0}
+        run: |
+          fixture=$(mktemp -d)
+          trap 'rm -rf "$fixture"' EXIT
+          mkdir "$fixture/profile"
+          g++ -std=c++20 -municode -D_WIN32_WINNT=0x0A00 -O2 -Wall -Wextra -Werror -static \
+            tests/support/windows-ancestor-sharing.cpp -o "$fixture/check.exe" \
+            -ladvapi32 -lole32 -lshell32 -luserenv -luuid
+          "$fixture/check.exe" "$(cygpath -w "$fixture/profile")"
       - name: Build reviewed FFmpeg on Windows
         if: runner.os == 'Windows'
         shell: msys2 {0}

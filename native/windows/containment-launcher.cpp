@@ -128,6 +128,29 @@ static bool same_access_entries(PACL current, PACL updated) {
   return true;
 }
 
+// Update only the referenced directory. The tree ACL APIs can reapply unrelated
+// inheritable ACEs to every existing descendant of the user's profile.
+static DWORD set_directory_dacl_only(HANDLE directory, PSECURITY_DESCRIPTOR original, PACL dacl) {
+  SECURITY_DESCRIPTOR update{};
+  SECURITY_DESCRIPTOR_CONTROL control{};
+  DWORD revision = 0;
+  if (!GetSecurityDescriptorControl(original, &control, &revision) ||
+      !InitializeSecurityDescriptor(&update, SECURITY_DESCRIPTOR_REVISION) ||
+      !SetSecurityDescriptorDacl(&update, TRUE, dacl, (control & SE_DACL_DEFAULTED) != 0)) {
+    return GetLastError();
+  }
+  constexpr SECURITY_DESCRIPTOR_CONTROL flags =
+      SE_DACL_PROTECTED | SE_DACL_AUTO_INHERITED | SE_DACL_AUTO_INHERIT_REQ;
+  SECURITY_DESCRIPTOR_CONTROL preserved = control & flags;
+  // NTFS retains auto-inherited status on a DACL update when both bits are supplied.
+  if ((control & SE_DACL_AUTO_INHERITED) != 0) preserved |= SE_DACL_AUTO_INHERIT_REQ;
+  if (!SetSecurityDescriptorControl(&update, flags, preserved) ||
+      !SetKernelObjectSecurity(directory, DACL_SECURITY_INFORMATION, &update)) {
+    return GetLastError();
+  }
+  return ERROR_SUCCESS;
+}
+
 static void update_shared_ancestor_traverse(
     const fs::path& path, PSID app_container_sid, ACCESS_MODE mode,
     size_t diagnostic_ancestor = 0) {
@@ -154,11 +177,17 @@ static void update_shared_ancestor_traverse(
   PACL current_dacl = nullptr;
   PSECURITY_DESCRIPTOR descriptor = nullptr;
   probe("security_read");
-  // SetSecurityInfo on a MAXIMUM_ALLOWED handle updates this directory only.
-  // A named DACL write can instead propagate existing inheritable entries across the user profile.
-  HANDLE directory = CreateFileW(path.c_str(), MAXIMUM_ALLOWED,
-      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
-      FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+  // Security and attribute access are compatible with other processes holding
+  // this directory open without write or delete sharing.
+  const auto open_directory = [&path](DWORD access) {
+    return CreateFileW(path.c_str(), access, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+  };
+  HANDLE directory = open_directory(READ_CONTROL | WRITE_DAC | FILE_READ_ATTRIBUTES);
+  if (directory == INVALID_HANDLE_VALUE && GetLastError() == ERROR_ACCESS_DENIED) {
+    // Recovery may only need to confirm that this SID has no entry.
+    directory = open_directory(READ_CONTROL | FILE_READ_ATTRIBUTES);
+  }
   DWORD result = directory == INVALID_HANDLE_VALUE ? GetLastError() : ERROR_SUCCESS;
   BY_HANDLE_FILE_INFORMATION info{};
   if (result == ERROR_SUCCESS && !GetFileInformationByHandle(directory, &info)) result = GetLastError();
@@ -180,8 +209,7 @@ static void update_shared_ancestor_traverse(
     if (result == ERROR_SUCCESS &&
         !same_access_entries(current_dacl, updated_dacl)) {
       probe("security_write");
-      result = SetSecurityInfo(directory, SE_FILE_OBJECT,
-          DACL_SECURITY_INFORMATION, nullptr, nullptr, updated_dacl, nullptr);
+      result = set_directory_dacl_only(directory, descriptor, updated_dacl);
     }
   }
   probe("release");
