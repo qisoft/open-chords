@@ -238,7 +238,9 @@ jobs:
           video_id=$(git show -s --format='%(trailers:key=Test-YouTube-Video,valueonly)' "$PR_HEAD")
           if [[ -z "$video_id" ]]; then exit 0; fi
           [[ "$video_id" =~ ^[a-zA-Z0-9_-]{11}$ ]]
-          OPEN_CHORDS_LIVE_SONG_ID="$video_id" pnpm exec playwright test tests/packaged/youtube.spec.ts --grep "requested live YouTube song" --retries=0
+          OPEN_CHORDS_LIVE_SONG_ID="$video_id" pnpm exec playwright test \
+            tests/packaged/acquisition.spec.ts tests/packaged/youtube.spec.ts \
+            --grep "installed Extractor Worker streams|requested live YouTube song" --retries=0
       - id: syft
         if: github.event_name != 'pull_request'
         uses: anchore/sbom-action/download-syft@v0

@@ -155,6 +155,19 @@ test("imports a requested live YouTube song into the editor", async () => {
       .or(primary.getByRole("button", { name: "Open import log" }))
       .first()
       .waitFor({ timeout: 300000 });
+    if (await primary.getByRole("button", { name: "Open import log" }).isVisible()) {
+      const message = await primary.locator(".youtube-song-form output").innerText();
+      if (message === "YouTube requires sign-in for this recording.") {
+        const log = await readFile(join(state, "logs", "youtube-import.log"), "utf8");
+        expect(log).toMatch(/acquisition=bot_check requests=[1-9]\d* bytes=\d+/u);
+        console.log("Live import blocked by YouTube's sign-in check on this runner.");
+        test.skip(
+          true,
+          "YouTube requires sign-in on this runner. Live song import was not verified.",
+        );
+      }
+      throw new Error("Live song import failed: " + message);
+    }
     await expect(primary.locator(".timeline-chord").first()).toBeVisible();
     await expect(primary.locator(".lyric-line").first()).toBeVisible();
     await primary.getByRole("button", { name: "Play", exact: true }).click();
