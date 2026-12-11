@@ -6,7 +6,7 @@ import { join } from "node:path";
 
 import { ProjectEnvelopeSchema } from "@open-chords/contracts";
 import { canonicalSerialize } from "@open-chords/domain";
-import { chromium, expect, test, type Browser } from "@playwright/test";
+import { chromium, errors, expect, test, type Browser } from "@playwright/test";
 import extractZip from "extract-zip";
 
 import { proofTreeHashes } from "../../apps/desktop/src/main/packaged-proof-tree.ts";
@@ -92,7 +92,20 @@ async function launchInstalled(seedProject = false) {
       .toContainEqual(
         expect.objectContaining({ type: "page", url: expect.stringMatching(/^open-chords:\/\//) }),
       );
-    const browser = await chromium.connectOverCDP(endpoint);
+    // A renderer target can be listed while Playwright's browser handshake is still stalled.
+    // Reattach to the same application before any song or player command has been sent.
+    const connect = (timeout: number) =>
+      chromium.connectOverCDP(endpoint, { noDefaults: true, timeout });
+    const browser = await connect(10000).catch((error: unknown) => {
+      if (
+        !(error instanceof errors.TimeoutError) ||
+        child.exitCode !== null ||
+        child.signalCode !== null
+      )
+        throw error;
+      process.stdout.write("YouTube installed probe: reconnecting to the running application\n");
+      return connect(20000);
+    });
     connected = browser;
     process.stdout.write("YouTube installed probe: CDP connected\n");
     const context = browser.contexts()[0];
