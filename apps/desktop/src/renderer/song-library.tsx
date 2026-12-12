@@ -63,7 +63,11 @@ export function SongLibrary({
         )}
         {songs?.map((song, index) => (
           <article key={song.projectId}>
-            <button className="song-entry" onClick={() => open(song.projectId)}>
+            <button
+              className="song-entry"
+              data-project-id={song.projectId}
+              onClick={() => open(song.projectId)}
+            >
               <span className="cover" data-variant={index % 4}>
                 <Disc3 size={34} />
               </span>

@@ -158,3 +158,22 @@ it("keeps long unbroken text and paragraphs spanning pages inside the print geom
       expect(box.bottom + box.height).toBeLessThan(810);
     }
 });
+
+it("exports muted sixth strings and a fifth-string barre spanning five frets", async () => {
+  const project = goldenProject();
+  const events = originalTimeline(project).chordEvents;
+  events[0]!.value = chord({ root: "B", quality: "major7" });
+  events[3]!.value = chord({ root: "B", additions: ["add9"] });
+  const { bytes } = await render(project);
+  const figures = (await inspectPdf(bytes)).pages.flatMap((page) =>
+    page.structure.filter((role) => role.startsWith("Figure")),
+  );
+  expect(figures).toEqual([
+    expect.stringContaining(
+      "low E muted, A fret 2, D fret 4, G fret 3, B fret 4, high E fret 2; barre at fret 2",
+    ),
+    expect.stringContaining(
+      "low E muted, A fret 2, D fret 4, G fret 6, B fret 4, high E fret 2; barre at fret 2",
+    ),
+  ]);
+});

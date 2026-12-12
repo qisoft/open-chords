@@ -6,13 +6,13 @@ type Diagram = LeadSheetDiagram["diagram"];
 type StringsDiagram = Extract<Diagram, { kind: "strings" }>;
 type PianoDiagram = Extract<Diagram, { kind: "piano" }>;
 
-const shownFrets = 4;
-
 function drawStrings(doc: PDFKit.PDFDocument, diagram: StringsDiagram, x: number, y: number) {
   const fretted = diagram.frets.filter((fret) => fret > 0);
-  const base = Math.max(...diagram.frets) > shownFrets ? Math.min(...fretted) : 1;
+  const highest = Math.max(...diagram.frets);
+  const base = highest > 4 ? Math.min(...fretted) : 1;
+  const shownFrets = Math.max(4, highest - base + 1);
   const spacing = 14;
-  const fretHeight = 16;
+  const fretHeight = 64 / shownFrets;
   const width = spacing * (diagram.frets.length - 1);
   const left = x + (DIAGRAM_CELL.width - width) / 2;
   const top = y + 34;
@@ -22,7 +22,7 @@ function drawStrings(doc: PDFKit.PDFDocument, diagram: StringsDiagram, x: number
     .lineTo(left + width, top)
     .stroke();
   doc.lineWidth(1);
-  for (const fret of [1, 2, 3, 4])
+  for (let fret = 1; fret <= shownFrets; fret++)
     doc
       .moveTo(left, top + fret * fretHeight)
       .lineTo(left + width, top + fret * fretHeight)
@@ -32,20 +32,27 @@ function drawStrings(doc: PDFKit.PDFDocument, diagram: StringsDiagram, x: number
       .moveTo(left + index * spacing, top)
       .lineTo(left + index * spacing, top + shownFrets * fretHeight)
       .stroke();
-  if (diagram.barre !== null && diagram.barre >= base) {
+  if (diagram.barre !== null && diagram.barre >= base && diagram.frets.includes(diagram.barre)) {
     const row = top + (diagram.barre - base + 0.5) * fretHeight;
     doc
       .lineWidth(6)
       .lineCap("round")
-      .moveTo(left, row)
-      .lineTo(left + width, row)
+      .moveTo(left + diagram.frets.indexOf(diagram.barre) * spacing, row)
+      .lineTo(left + diagram.frets.lastIndexOf(diagram.barre) * spacing, row)
       .stroke()
       .lineWidth(1)
       .lineCap("butt");
   }
   for (const [index, fret] of diagram.frets.entries()) {
     const column = left + index * spacing;
-    if (fret === 0) doc.circle(column, top - 7, 3.5).stroke();
+    if (fret < 0) {
+      doc
+        .moveTo(column - 3, top - 10)
+        .lineTo(column + 3, top - 4)
+        .moveTo(column + 3, top - 10)
+        .lineTo(column - 3, top - 4)
+        .stroke();
+    } else if (fret === 0) doc.circle(column, top - 7, 3.5).stroke();
     else doc.circle(column, top + (fret - base + 0.5) * fretHeight, 5).fill("black");
   }
   return { base, left, top };

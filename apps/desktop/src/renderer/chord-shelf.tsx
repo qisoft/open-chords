@@ -65,13 +65,22 @@ function Diagram({
   instrument: Instrument;
 }) {
   if (shape.kind === "piano") {
-    const white = [0, 2, 4, 5, 7, 9, 11];
-    const notes = shape.notes.map((n) => n % 12);
+    const notes = shape.bass === null ? shape.notes : [shape.bass, ...shape.notes];
+    const low = Math.floor(Math.min(...notes) / 12) * 12;
+    const high = Math.ceil((Math.max(...notes) + 1) / 12) * 12;
+    const keys = Array.from({ length: high - low }, (_, i) => low + i);
+    const white = keys.filter((n) => [0, 2, 4, 5, 7, 9, 11].includes(n % 12));
+    const black = keys.filter((n) => !white.includes(n));
     return (
       <svg
-        viewBox="0 0 98 68"
+        viewBox={"0 0 " + white.length * 14 + " 68"}
         role="img"
-        aria-label={label + " piano keys " + shape.notes.join(", ")}
+        aria-label={
+          label +
+          " piano keys " +
+          shape.notes.join(", ") +
+          (shape.bass === null ? "" : ", bass " + shape.bass)
+        }
       >
         {white.map((n, i) => (
           <rect
@@ -83,7 +92,7 @@ function Diagram({
             fill={notes.includes(n) ? "var(--accent)" : "#efebe4"}
           />
         ))}
-        {[1, 3, 6, 8, 10].map((n) => (
+        {black.map((n) => (
           <rect
             key={n}
             x={14 * white.filter((v) => v < n).length - 5}

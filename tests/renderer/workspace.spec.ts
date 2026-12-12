@@ -863,13 +863,23 @@ test("profile committed timeline density before choosing virtualization", async 
       await session.send("Accessibility.enable");
       const accessibility = await session.send("Accessibility.getFullAXTree");
       const versions = await application.evaluate(() => process.versions);
-      const geometry = await page.locator(".timeline-viewport").evaluate((viewport) => ({
-        width: viewport.clientWidth,
-        bar: viewport.querySelector(".timeline-region")!.getBoundingClientRect().width,
-        chord: viewport.querySelector(".timeline-chord")!.getBoundingClientRect().width,
-      }));
-      expect(geometry.bar).toBeCloseTo(geometry.width / (count / 4), 1);
-      expect(geometry.chord).toBeCloseTo(geometry.width / count, 1);
+      const zoom = page.getByRole("slider", { name: "Timeline zoom", exact: true });
+      const initialZoom = Number(await zoom.inputValue());
+      const viewport = page.locator(".timeline-viewport");
+      for (const scale of [initialZoom, 1]) {
+        if (scale !== initialZoom) await zoom.fill(String(scale));
+        await expect(async () => {
+          const geometry = await viewport.evaluate((element) => ({
+            width: element.clientWidth,
+            track: element.querySelector(".timeline-track")!.getBoundingClientRect().width,
+            bar: element.querySelector(".timeline-region")!.getBoundingClientRect().width,
+            chord: element.querySelector(".timeline-chord")!.getBoundingClientRect().width,
+          }));
+          expect(geometry.track).toBeCloseTo(geometry.width * scale, 1);
+          expect(geometry.bar).toBeCloseTo(geometry.track / (count / 4), 1);
+          expect(geometry.chord).toBeCloseTo(geometry.track / count, 1);
+        }).toPass({ timeout: 5000 });
+      }
       const measurement = await page.evaluate(async () => {
         const input = document.querySelector<HTMLInputElement>('[aria-label="Project position"]')!;
         const descriptor = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!;

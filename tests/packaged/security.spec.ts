@@ -3153,6 +3153,7 @@ async function evaluatePackagedEditor(webSocketUrl: string): Promise<unknown> {
       throw new Error("Packaged editor stage timed out: " + stage);
     };
     const button = (label, parent = document) => [...parent.querySelectorAll("button")].find(element => element.textContent.trim() === label && !element.disabled);
+    (await waitFor(() => document.querySelector('.song-entry[data-project-id="project_golden"]'), "library")).click();
     await waitFor(() => window.openChords && button("Edit chords"), "ready");
     const pickup = await waitFor(() => document.querySelector('[data-region-id="bar_pickup"]'), "timeline");
     const originalLabel = pickup.getAttribute("aria-label");
