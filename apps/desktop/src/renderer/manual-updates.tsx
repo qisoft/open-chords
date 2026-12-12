@@ -1,9 +1,10 @@
 import { Dialog } from "@base-ui/react/dialog";
 import type { OpenChordsDesktopApi, UpdateStatus } from "@open-chords/contracts";
+import { RefreshCw, Download, X } from "lucide-react";
 import { useRef, useState } from "react";
 
 const messages: Record<UpdateStatus["state"], string> = {
-  idle: "No update check has been made.",
+  idle: "",
   checking: "Checking GitHub Release metadata…",
   available: "Latest published release metadata. Verify any download before installation.",
   not_published: "No published release is available yet.",
@@ -49,23 +50,29 @@ export function ManualUpdates({ api }: { api: OpenChordsDesktopApi }) {
         }
       }}
     >
-      <Dialog.Trigger>Updates</Dialog.Trigger>
+      <Dialog.Trigger>
+        <Download size={16} aria-hidden="true" />
+        Updates
+      </Dialog.Trigger>
       <Dialog.Portal>
         <Dialog.Backdrop className="model-packs-backdrop" />
         <Dialog.Popup className="model-packs">
           <header>
-            <Dialog.Title>Manual updates</Dialog.Title>
-            <Dialog.Close>Close</Dialog.Close>
+            <Dialog.Title>
+              <Download size={22} aria-hidden="true" />
+              Manual updates
+            </Dialog.Title>
+            <Dialog.Close aria-label="Close">
+              <X size={18} />
+            </Dialog.Close>
           </header>
-          <p>
-            Checks contact api.github.com only when you request them. Installation is manual; app
-            removal preserves your Projects, settings, caches and language packs.
-          </p>
+          <p>Download and install updates manually from GitHub.</p>
           <button
             type="button"
             disabled={pending || result?.offline}
             onClick={() => void perform({ type: "check" })}
           >
+            <RefreshCw size={16} aria-hidden="true" />
             Check for updates
           </button>
           {pending && (
@@ -76,7 +83,9 @@ export function ManualUpdates({ api }: { api: OpenChordsDesktopApi }) {
           <output aria-live="polite">{message}</output>
           {result && (
             <p>
-              Installed version: {result.currentVersion} · Target: {result.target}
+              Version{" "}
+              {result.currentVersion === "0.0.0" ? "· Development build" : result.currentVersion} ·{" "}
+              {result.target}
             </p>
           )}
           {result?.checkedAt && <p>Checked: {result.checkedAt}</p>}

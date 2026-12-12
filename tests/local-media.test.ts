@@ -1283,3 +1283,29 @@ describe("LocalMediaService", () => {
     ]);
   });
 });
+
+it("streams a full open-ended WAV range across verified read boundaries", async () => {
+  const starts: number[] = [];
+  const response = await handleLocalMediaRequest(
+    {
+      async readPlaybackRange({ startByte }) {
+        starts.push(startByte);
+        const bytes = Buffer.from("0123456789").subarray(startByte, startByte + 3);
+        return {
+          bytes,
+          startByte,
+          byteSize: 10,
+          endByteExclusive: startByte + bytes.length,
+          mimeType: "audio/wav",
+        };
+      },
+    },
+    new Request("open-chords://app/media/playbackcapability_" + "a".repeat(32), {
+      headers: { Range: "bytes=2-" },
+    }),
+  );
+  expect(response.headers.get("Content-Length")).toBe("8");
+  expect(response.headers.get("Content-Range")).toBe("bytes 2-9/10");
+  expect(await response.text()).toBe("23456789");
+  expect(starts).toEqual([2, 5, 8]);
+});

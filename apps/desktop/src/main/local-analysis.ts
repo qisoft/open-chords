@@ -129,6 +129,7 @@ export function createSidecarContainedAnalyzer(options: {
 }
 
 type LocalAnalysisOptions = {
+  activateUnedited?: boolean;
   analyzer: LocalContainedAnalyzer;
   attemptTimeoutMs?: number;
   idFactory?: () => string;
@@ -151,7 +152,14 @@ export class LocalAnalysisService {
   static async open(options: LocalAnalysisOptions): Promise<LocalAnalysisService> {
     const runner = createLocalAnalysisRunner(options);
     const jobs = await AnalysisJobs.open({
-      authority: options.library,
+      authority: options.activateUnedited
+        ? {
+            getProjectRange: (id) => options.library.getProjectRange(id),
+            getSnapshot: (id) => options.library.getSnapshot(id),
+            publishAnalysisRevision: (input) =>
+              options.library.publishAnalysisRevision({ ...input, activateUnedited: true }),
+          }
+        : options.library,
       ...(options.attemptTimeoutMs === undefined
         ? {}
         : { attemptTimeoutMs: options.attemptTimeoutMs }),

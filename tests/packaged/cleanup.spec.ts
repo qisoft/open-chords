@@ -14,6 +14,7 @@ import { openNetworkMode } from "../../apps/desktop/src/main/network-mode.ts";
 import { openProjectLibrary } from "../../apps/desktop/src/main/project-library.ts";
 import { goldenRecords } from "../support/editor-fixture.ts";
 import { installedWindowsCleanupFailure } from "../support/installed-cleanup-windows-diagnostics.ts";
+import { packageVersion } from "./release-manifest-file.ts";
 
 // System accessibility clients drive the installed native dialogs without replacing Electron APIs.
 test.skip(
@@ -32,7 +33,7 @@ test.beforeAll(async () => {
       "out/make/zip",
       process.platform,
       process.arch,
-      `Open Chords-${process.platform}-${process.arch}-0.0.0.zip`,
+      `Open Chords-${process.platform}-${process.arch}-${packageVersion()}.zip`,
     ),
     { dir: installation },
   );

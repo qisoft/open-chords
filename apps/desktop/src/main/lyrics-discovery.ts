@@ -79,7 +79,7 @@ export class LyricsDiscovery {
       credentials: "omit",
       headers: {
         Accept: "application/json",
-        "User-Agent": "OpenChords/0.0.0 (https://github.com/qisoft/open-chords)",
+        "User-Agent": "OpenChords/0.1.0 (https://github.com/qisoft/open-chords)",
       },
     });
     if (!response.ok || !response.body) {
@@ -214,13 +214,22 @@ export class LyricsDiscovery {
         const url = new URL(subtitle.url);
         url.searchParams.set("fmt", "json3");
         const data = subtitleBodySchema.parse(JSON.parse(await this.#read(url, signal)));
+        let hasWords = false;
         const cues = data.events
           .filter((event) => event.segs?.some((segment) => segment.utf8.trim()))
           .map((event, index) => {
             if (event.dDurationMs === undefined || event.dDurationMs <= 0)
               throw new Error("Subtitle timing unavailable");
-            const text = event
-              .segs!.map((segment) => segment.utf8)
+            const segments = event.segs!;
+            const timed = segments.some((s) => s.tOffsetMs !== undefined);
+            hasWords ||= timed;
+            const text = segments
+              .map((segment, segmentIndex) => {
+                if (!timed) return segment.utf8;
+                const offset = segment.tOffsetMs ?? (segmentIndex === 0 ? 0 : undefined);
+                if (offset === undefined || offset >= event.dDurationMs!) return segment.utf8;
+                return "<" + subtitleStamp(event.tStartMs + offset) + ">" + segment.utf8;
+              })
               .join("")
               .replaceAll(/\r\n?/g, "\n")
               .split("\n")
@@ -229,7 +238,11 @@ export class LyricsDiscovery {
             return `${index + 1}\n${subtitleStamp(event.tStartMs)} --> ${subtitleStamp(event.tStartMs + event.dDurationMs)}\n${text}`;
           });
         return {
-          input: { text: cues.join("\n\n"), language: subtitle.language, format: "srt" },
+          input: {
+            text: cues.join("\n\n"),
+            language: subtitle.language,
+            format: hasWords ? "vtt" : "srt",
+          },
           origin: {
             provenance: {
               provider: subtitle.automatic ? "youtube_automatic" : "youtube_human",
@@ -306,7 +319,12 @@ const subtitleBodySchema = z.object({
         tStartMs: z.number().int().nonnegative(),
         dDurationMs: z.number().int().nonnegative().optional(),
         segs: z
-          .array(z.object({ utf8: z.string().max(10000) }))
+          .array(
+            z.object({
+              utf8: z.string().max(10000),
+              tOffsetMs: z.number().int().nonnegative().optional(),
+            }),
+          )
           .max(1000)
           .optional(),
       }),

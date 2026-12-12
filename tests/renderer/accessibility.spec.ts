@@ -54,6 +54,7 @@ for (const profile of [
     });
     try {
       const page = await application.firstWindow();
+      await page.locator(".song-entry").first().click();
       const tabTo = async (target: Locator) => {
         await expect(target).toBeVisible();
         await expect(target).toBeEnabled();

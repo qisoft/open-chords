@@ -40,7 +40,7 @@ for (const [code, error] of [
       await installYouTubeProviderFixture(application.context(), code);
       probe("window");
       const primary = await application.firstWindow();
-      await expect(primary.getByRole("heading", { name: "Open a recording" })).toBeVisible();
+      await expect(primary.getByRole("heading", { name: "Library" })).toBeVisible();
       probe("open_player");
       await primary.evaluate(() =>
         window.openChords!.youtube.perform({
@@ -92,7 +92,7 @@ test("a slow provider status read leaves the existing player session available",
   try {
     await installYouTubeProviderFixture(application.context());
     const primary = await application.firstWindow();
-    await expect(primary.getByRole("button", { name: "Open song", exact: true })).toBeVisible();
+    await expect(primary.getByRole("button", { name: "Add song", exact: true })).toBeVisible();
     await primary.evaluate(() =>
       window.openChords!.youtube.perform({
         type: "open_player",
@@ -131,7 +131,7 @@ test("the named player API opens an unprivileged surface and Offline Mode destro
   try {
     await installYouTubeProviderFixture(application.context());
     const primary = await application.firstWindow();
-    await expect(primary.getByRole("heading", { name: "Open a recording" })).toBeVisible();
+    await expect(primary.getByRole("heading", { name: "Library" })).toBeVisible();
     await primary.evaluate(() =>
       window.openChords!.youtube.perform({
         type: "open_player",
@@ -269,6 +269,7 @@ test("submitting a YouTube song offline stays in the editor and explains why", a
     await page.evaluate(() =>
       window.openChords!.youtube.perform({ type: "set_offline", offline: true }),
     );
+    await page.locator(".add-song").click();
     await page.getByLabel("YouTube video URL").fill("https://youtu.be/aqz-KE-bpKQ");
     await page.getByRole("button", { name: "Open song" }).click();
     await expect(page.locator(".youtube-song-form output")).toContainText("Offline Mode");

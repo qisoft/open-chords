@@ -1,17 +1,18 @@
-import { StrictMode, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { ArrowLeft, ChevronDown, Settings2 } from "lucide-react";
+import { StrictMode, useRef, useState, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 
+import { AnalysisScreen } from "./analysis-screen.tsx";
 import { useArchiveImport } from "./archive-import.ts";
 
 import "./styles.css";
-import {
-  createCommittedProjectStore,
-  openFirstCommittedProject,
-} from "./committed-project-store.ts";
+import { createCommittedProjectStore } from "./committed-project-store.ts";
+import { FusionProvider, KaraokeModels } from "./fusion-models.tsx";
 import { ImportArchive, ImportArchiveOptions } from "./import-archive.tsx";
 import { ManualUpdates } from "./manual-updates.tsx";
 import { ModelPacks } from "./model-packs.tsx";
 import { ProjectRecovery } from "./project-recovery.tsx";
+import { SongLibrary } from "./song-library.tsx";
 import { EmptyWorkspace, ProjectWorkspace } from "./workspace.tsx";
 import { YouTubeSource } from "./youtube-source.tsx";
 
@@ -32,9 +33,29 @@ function App() {
   const [busy, setBusy] = useState(false);
   const choosingLocal = useRef(false);
   const [error, setError] = useState<string | null>(null);
-  const archiveImport = useArchiveImport(api, (projectId) =>
-    projectStore === null ? Promise.resolve() : projectStore.open(projectId),
-  );
+  const [page, setPage] = useState<"library" | "add" | "player">("library");
+  const [analyzing, setAnalyzing] = useState(false);
+  const openSong = async (id: string, message?: string) => {
+    setError(message ?? null);
+    setPage("player");
+    await projectStore?.open(id);
+  };
+  const archiveImport = useArchiveImport(api, openSong);
+  const analyze = async (id: string) => {
+    if (!api || analyzing) return;
+    setAnalyzing(true);
+    try {
+      const response = await api.youtube.perform({ type: "analyze_song", projectId: id });
+      await openSong(
+        id,
+        response.type === "youtube.result" ? response.songMessage : "Audio analysis failed.",
+      );
+    } catch {
+      await openSong(id, "Audio analysis failed.");
+    } finally {
+      setAnalyzing(false);
+    }
+  };
   const importTool = (
     <ImportArchive
       message={archiveImport.message}
@@ -50,21 +71,6 @@ function App() {
       pending={archiveImport.pending}
     />
   );
-
-  useEffect(() => {
-    if (api === undefined || projectStore === null) return undefined;
-    const controller = new AbortController();
-    let current = true;
-    void openFirstCommittedProject(api.project, projectStore, controller.signal).then((message) => {
-      if (!current) return undefined;
-      if (message !== null) setError(message);
-      return undefined;
-    });
-    return () => {
-      controller.abort();
-      current = false;
-    };
-  }, []);
 
   const chooseLocalRecording = async () => {
     if (
@@ -87,7 +93,7 @@ function App() {
         startSourceSample: 0,
       });
       if (created.type === "desktop.error") throw new Error(created.message);
-      await projectStore.open(created.projectId);
+      await analyze(created.projectId);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Could not create the Project");
     } finally {
@@ -105,11 +111,40 @@ function App() {
       />
     );
   }
-  const openSong = async (id: string, message?: string) => {
-    await projectStore.open(id);
-    setError(message ?? null);
+  const home = () => {
+    setPage("library");
+    setError(null);
   };
-  if (committed.kind === "ready")
+  const tools = (
+    <details className="start-settings">
+      <summary>
+        <Settings2 size={16} aria-hidden="true" />
+        Settings
+        <ChevronDown size={16} aria-hidden="true" />
+      </summary>
+      <div>
+        {importOptions}
+        <ProjectRecovery api={api} onOpen={openSong} />
+        <ManualUpdates api={api} />
+        <KaraokeModels />
+        <ModelPacks api={api} />
+      </div>
+    </details>
+  );
+  if (analyzing) return <AnalysisScreen api={api} local />;
+  if (page === "library")
+    return (
+      <SongLibrary
+        api={api}
+        open={(id) => void openSong(id)}
+        analyze={(id) => void analyze(id)}
+        add={() => setPage("add")}
+        tools={tools}
+      />
+    );
+  if (page === "player" && committed.kind === "loading")
+    return <main className="empty-workspace">Loading recording…</main>;
+  if (page === "player" && committed.kind === "ready")
     return (
       <>
         {error && <p role="alert">{error}</p>}
@@ -120,10 +155,12 @@ function App() {
             <>
               {importTool}
               {importOptions}
-              <ProjectRecovery api={api} onOpen={(projectId) => projectStore.open(projectId)} />
+              <ProjectRecovery api={api} onOpen={openSong} />
               <ManualUpdates api={api} />
+              <KaraokeModels />
             </>
           }
+          onLibrary={home}
           onOpenSong={openSong}
           snapshot={committed.snapshot}
         />
@@ -137,22 +174,20 @@ function App() {
       youtube={<YouTubeSource api={api} onOpenSong={openSong} />}
     >
       {importTool}
-      <details className="start-settings">
-        <summary>Settings</summary>
-        <div>
-          {importOptions}
-          <ProjectRecovery api={api} onOpen={(projectId) => projectStore.open(projectId)} />
-          <ManualUpdates api={api} />
-          <ModelPacks api={api} />
-        </div>
-      </details>
+      {tools}
+      <button className="library-back" onClick={home}>
+        <ArrowLeft size={16} aria-hidden="true" />
+        Library
+      </button>
     </EmptyWorkspace>
   );
 }
 
 createRoot(root).render(
   <StrictMode>
-    <App />
+    <FusionProvider>
+      <App />
+    </FusionProvider>
   </StrictMode>,
 );
 

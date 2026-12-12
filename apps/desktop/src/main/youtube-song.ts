@@ -19,6 +19,7 @@ import { createPromiseSidecarClient } from "./sidecar-session.ts";
 import { canonicalYouTubeSource, type YouTubeMetadata } from "./youtube-source.ts";
 
 type SongOptions = {
+  onStage?: (stage: "project" | "chords" | "lyrics") => void;
   trace?: (stage: string) => void;
   acquisition: AcquisitionJobs;
   library: ProjectLibrary;
@@ -56,7 +57,12 @@ function songRecipe(runtimeHash: string) {
   });
 }
 
-async function recognizeChords(options: SongOptions, projectId: string, media: LocalMediaService) {
+export async function recognizeChords(
+  options: Pick<SongOptions, "runtime" | "library" | "stateRoot">,
+  projectId: string,
+  media: LocalMediaService,
+  activateUnedited = false,
+) {
   const platform = process.platform;
   if (platform !== "darwin" && platform !== "win32") throw new Error("Unsupported platform");
   const runtime = options.runtime;
@@ -74,6 +80,7 @@ async function recognizeChords(options: SongOptions, projectId: string, media: L
       runtime.runtimeManifestHash,
     );
     const analysis = await LocalAnalysisService.open({
+      activateUnedited,
       library: options.library,
       media,
       stateRoot: join(options.stateRoot, "song-analysis", projectId),
@@ -123,7 +130,14 @@ async function importLyrics(
   // supply the artist and track together in the video title.
   const credit = uploader?.endsWith(" - Topic") ? null : title?.match(/^(.+?)\s+[-–—]\s+(.+)$/u);
   const artist = credit?.[1]?.trim() ?? uploader?.replace(/\s+- Topic$/iu, "").trim();
-  const track = (credit?.[2] ?? title)?.trim().replace(/\.+$/u, "").trim();
+  const track = (credit?.[2] ?? title)
+    ?.trim()
+    .replace(
+      /\s*[([](?:official\s+)?(?:lyrics?|lyric video|music video|video|audio)[)\]]\s*$/iu,
+      "",
+    )
+    .replace(/\.+$/u, "")
+    .trim();
   const caption = candidates[0];
   let selection = caption
     ? await discovery.select(caption.id, generation, projectId).catch(() => undefined)
@@ -194,6 +208,7 @@ export async function openYouTubeSong(
               };
           }
         }
+        options.onStage?.("project");
         options.trace?.("creating_song_project");
         const metadata = await options.metadata.observe(url).catch(() => undefined);
         if (metadata) await options.library.observeYouTubeSource(videoId, metadata.observation);
@@ -212,6 +227,7 @@ export async function openYouTubeSong(
       }
       snapshot = await options.library.getSnapshot(projectId);
     }
+    options.onStage?.("chords");
     options.trace?.("recognizing_chords");
     const analyzed =
       !!snapshot?.project.activeView ||
@@ -221,6 +237,7 @@ export async function openYouTubeSong(
     );
     const observation = source?.metadataObservations.at(-1);
     options.trace?.(`chords=${analyzed ? "ready" : "failed"} looking_up_lyrics`);
+    options.onStage?.("lyrics");
     const hasLyrics =
       !!snapshot?.project.activeView?.lyricsDocumentId ||
       (await importLyrics(

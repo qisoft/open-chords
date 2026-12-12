@@ -41,6 +41,7 @@ module.exports = {
       /^\/dist\/(?!(?:main|preload|renderer)(?:\/|$)).+/,
     ],
     extraResource: [
+      "dist/fusion",
       "dist/analysis-sidecar/open-chords-analysis",
       "dist/containment",
       ...(process.platform === "darwin"

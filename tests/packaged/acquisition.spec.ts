@@ -6,6 +6,7 @@ import { expect, test } from "@playwright/test";
 import extractZip from "extract-zip";
 
 import { runInstalledAcquisitionProcess } from "../support/installed-acquisition-process.ts";
+import { packageVersion } from "./release-manifest-file.ts";
 
 test.skip(
   process.platform !== "darwin" && process.platform !== "win32",
@@ -23,7 +24,7 @@ test("installed Extractor Worker streams only through the broker with native net
         "out/make/zip",
         process.platform,
         process.arch,
-        `Open Chords-${process.platform}-${process.arch}-0.0.0.zip`,
+        `Open Chords-${process.platform}-${process.arch}-${packageVersion()}.zip`,
       ),
       { dir: root },
     );

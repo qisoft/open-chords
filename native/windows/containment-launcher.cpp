@@ -651,8 +651,9 @@ static int launch(int argc, wchar_t** argv, const std::wstring& profile) {
       JOB_OBJECT_LIMIT_ACTIVE_PROCESS | JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE |
       JOB_OBJECT_LIMIT_PROCESS_MEMORY | JOB_OBJECT_LIMIT_JOB_MEMORY;
   limits.BasicLimitInformation.ActiveProcessLimit = 8;
-  limits.ProcessMemoryLimit = 2ULL * 1024 * 1024 * 1024;
-  limits.JobMemoryLimit = 3ULL * 1024 * 1024 * 1024;
+  const bool fusion = executable == expected_runtime_root / L"py" / L"python.exe";
+  limits.ProcessMemoryLimit = (fusion ? 8ULL : 2ULL) * 1024 * 1024 * 1024;
+  limits.JobMemoryLimit = (fusion ? 10ULL : 3ULL) * 1024 * 1024 * 1024;
   if (!SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits))) {
     close_job(job); FreeSid(sid); throw std::runtime_error("job limits");
   }
@@ -730,7 +731,12 @@ static int launch(int argc, wchar_t** argv, const std::wstring& profile) {
   }
   std::wstring command = quote(argv[separator + 1]);
   command += L" ";
-  command += quote(L"--contained-workspace=" + workspace);
+  if (fusion) {
+    command += L"-IBu -X utf8 " + quote((expected_runtime_root / L"align.py").wstring());
+    command += L" " + quote(workspace);
+  } else {
+    command += quote(L"--contained-workspace=" + workspace);
+  }
   for (int index = separator + 2; index < argc; index += 1) {
     if (!command.empty()) command += L" ";
     command += quote(argv[index]);

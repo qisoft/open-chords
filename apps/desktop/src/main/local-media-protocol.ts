@@ -15,7 +15,7 @@ const baseHeaders = {
 };
 
 export async function handleLocalMediaRequest(
-  media: LocalMediaService,
+  media: Pick<LocalMediaService, "readPlaybackRange">,
   request: Request,
 ): Promise<Response> {
   if (request.method === "OPTIONS")
@@ -27,14 +27,32 @@ export async function handleLocalMediaRequest(
   if (range === null) return mediaError(416, "Range Not Satisfiable");
   try {
     const result = await media.readPlaybackRange({ capabilityId, ...range });
+    // Chromium treats the response length as the playable duration of a WAV.
+    // Serve the whole open range, keeping each verified disk read bounded.
+    const end = range.endByteExclusive ?? result.byteSize;
     const headers = new Headers(baseHeaders);
-    headers.set("Content-Length", String(result.bytes.byteLength));
+    headers.set("Content-Length", String(end - result.startByte));
     headers.set(
       "Content-Range",
-      `bytes ${String(result.startByte)}-${String(result.endByteExclusive - 1)}/${String(result.byteSize)}`,
+      `bytes ${String(result.startByte)}-${String(end - 1)}/${String(result.byteSize)}`,
     );
     headers.set("Content-Type", result.mimeType);
-    return new Response(new Uint8Array(result.bytes), { headers, status: 206 });
+    let offset = result.endByteExclusive;
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array(result.bytes));
+        if (offset === end) controller.close();
+      },
+      async pull(controller) {
+        request.signal.throwIfAborted();
+        const chunk = await media.readPlaybackRange({ capabilityId, startByte: offset });
+        request.signal.throwIfAborted();
+        controller.enqueue(new Uint8Array(chunk.bytes));
+        offset = chunk.endByteExclusive;
+        if (offset === end) controller.close();
+      },
+    });
+    return new Response(body, { headers, status: 206 });
   } catch (error) {
     if (error instanceof LocalMediaReadLimitError)
       return mediaError(503, "Service Unavailable", { "Retry-After": "1" });

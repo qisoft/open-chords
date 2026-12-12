@@ -225,3 +225,69 @@ it("uses each ukulele voicing's actual barre rather than its root transpose offs
     barre: 3,
   });
 });
+
+it("keeps the detected harmony while simplifying labels and transposing playable shapes", async () => {
+  const { chordDiagram, chordSymbol, presentChord } = await import("@open-chords/domain");
+  const { chordLabel } = await import("../apps/desktop/src/renderer/workspace-timeline.ts");
+  const chord = {
+    kind: "chord" as const,
+    root: "B" as const,
+    quality: "sus4" as const,
+    extensions: ["7" as const],
+    additions: [],
+    alterations: [],
+    omissions: [],
+  };
+  const ninth = {
+    ...chord,
+    root: "D" as const,
+    quality: "major" as const,
+    additions: ["add9"],
+    extensions: [],
+  };
+  const view = {
+    beginnerView: true,
+    transposeSemitones: 2,
+    enharmonicPreference: "sharp" as const,
+  };
+  expect(chordLabel(presentChord(chord, view))).toBe("C#sus4");
+  expect(chordLabel(presentChord(ninth, view))).toBe("E");
+  expect(chordLabel(chord)).toBe("B7sus4");
+  expect(chordSymbol(ninth)).toBe("Dadd9");
+  for (const [value, tones] of [
+    [chord, [11, 4, 6, 9]],
+    [ninth, [2, 6, 9, 4]],
+  ] as const) {
+    for (const instrument of ["guitar", "piano", "ukulele"] as const) {
+      const diagram = chordDiagram(value, instrument);
+      if (diagram.kind === "unavailable") throw new Error(diagram.reason);
+      const notes =
+        diagram.kind === "strings"
+          ? diagram.frets.flatMap((fret, i) => (fret < 0 ? [] : [diagram.tuning[i]! + fret]))
+          : diagram.notes;
+      expect(new Set(notes.map((note) => note % 12))).toEqual(new Set(tones));
+    }
+  }
+});
+
+it("uses the second-fret Bmaj7 barre with muted low E and preserves the sounding bass", async () => {
+  const { chordDiagram } = await import("@open-chords/domain");
+  const b = {
+    kind: "chord" as const,
+    root: "B" as const,
+    quality: "major7" as const,
+    extensions: [],
+    additions: [],
+    alterations: [],
+    omissions: [],
+  };
+  expect(chordDiagram({ ...b, bass: "B" }, "guitar")).toMatchObject({
+    frets: [-1, 2, 4, 3, 4, 2],
+    barre: 2,
+  });
+  expect(chordDiagram({ ...b, bass: "E" }, "guitar").kind).toBe("unavailable");
+  expect(chordDiagram({ ...b, root: "F#" }, "guitar")).toMatchObject({
+    frets: [2, 4, 3, 3, 2, 2],
+    barre: 2,
+  });
+});

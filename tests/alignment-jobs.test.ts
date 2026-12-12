@@ -7,7 +7,11 @@ import { join } from "node:path";
 import { addLyricsDocument, parseProjectContract } from "@open-chords/domain";
 import { afterEach, expect, it } from "vitest";
 
-import { openAlignmentJobs } from "../apps/desktop/src/main/alignment-jobs.ts";
+import {
+  alignmentLanguage,
+  alignmentWindows,
+  openAlignmentJobs,
+} from "../apps/desktop/src/main/alignment-jobs.ts";
 import { ALIGNMENT_PACKS } from "../apps/desktop/src/main/alignment-packs.ts";
 import { createContainedAlignmentWorker } from "../apps/desktop/src/main/alignment-worker.ts";
 import { LocalMediaService } from "../apps/desktop/src/main/local-media.ts";
@@ -882,7 +886,7 @@ it("retains cancellation and blocks other runtimes after unconfirmed teardown", 
   const context = await runnableJob();
   const script = `
     import assert from "node:assert/strict";
-    import { openAlignmentJobs } from "./apps/desktop/src/main/alignment-jobs.ts";
+    import { alignmentLanguage,openAlignmentJobs } from "./apps/desktop/src/main/alignment-jobs.ts";
     import { openModelStore } from "./apps/desktop/src/main/model-store.ts";
     import { openProjectLibrary } from "./apps/desktop/src/main/project-library.ts";
     import { CpuWorkCleanupFailure } from "./apps/desktop/src/main/cpu-work.ts";
@@ -963,4 +967,27 @@ it("keeps exact requests blocked and lyrics untimed when the required pack is ab
       .at(-1)!
       .occurrences.every(({ timing }) => timing.state === "unmatched"),
   ).toBe(true);
+});
+
+it("selects an alignment pack for undetermined lyrics without overriding known languages", () => {
+  expect(alignmentLanguage({ language: "und", text: "A line in English" })).toBe("en");
+  expect(alignmentLanguage({ language: "und", text: "\u041d\u043e\u0447\u044c" })).toBe("ru");
+  expect(alignmentLanguage({ language: "en-US", text: "one" })).toBe("en");
+  expect(alignmentLanguage({ language: "fr", text: "une nuit" })).toBe("fr");
+  expect(alignmentLanguage({ language: "und", text: "..." })).toBeUndefined();
+});
+
+it("bounds repeated words by their supplied lines before acoustic alignment", () => {
+  const p = addLyricsDocument(
+    project(),
+    { format: "lrc", language: "und", text: "[00:00.01]Hello hello\n[00:00.08]Hello again" },
+    "lyrics_windowed",
+  );
+  const doc = p.lyricsDocuments.at(-1)!;
+  const windows = alignmentWindows(p, doc, p.activeView!.analysisRevisionId);
+  expect(windows).toHaveLength(2);
+  expect(windows[0]!.lastTokenId).toBe(doc.tokens[1]!.id);
+  expect(windows[1]!.firstTokenId).toBe(doc.tokens[2]!.id);
+  expect(windows[0]!.endSample).toBe(windows[1]!.startSample);
+  expect(windows[1]!.startSample).toBe(Math.round(p.sampleRate * 0.08));
 });

@@ -10,10 +10,15 @@ import {
   releaseTargetFor,
 } from "../../tools/release/release-target.ts";
 
-export function releaseAssets() {
+export function packageVersion() {
   const { version } = z
     .object({ version: z.string() })
     .parse(JSON.parse(readFileSync(join(process.cwd(), "package.json"), "utf8")));
+  return version;
+}
+
+export function releaseAssets() {
+  const version = packageVersion();
   const target = releaseTargetFor(process.platform, process.arch);
   const directory = join(process.cwd(), RELEASE_ASSETS_DIRECTORY);
   const stem = releaseAssetStem(version, target);

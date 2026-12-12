@@ -7,6 +7,9 @@ import {
   canonicalSerialize,
   parseProjectContract,
   resolveLyricsAnchors,
+  alignmentLanguage,
+  materializeEffectiveTimeline,
+  type LyricsAnchor,
   type ProjectContract,
   type LyricsDocument,
   type LyricsAlignment,
@@ -520,7 +523,10 @@ export async function openAlignmentJobs(options: Options) {
           (item) => item.id === input.analysisRevisionId,
         );
         if (!document || !revision) throw new Error("Alignment inputs are unavailable");
-        const pack = options.packs.find((item) => item.language === document.language);
+        // LRCLIB often supplies "und". Choose a supported acoustic pack without
+        // rewriting the stored lyrics, their provenance or the document hash.
+        const language = alignmentLanguage(document);
+        const pack = options.packs.find((item) => item.language === language);
         const recipe = recipeSchema.parse({
           version: "1.0",
           runtimeManifestHash: options.runtimeManifestHash,
@@ -534,10 +540,7 @@ export async function openAlignmentJobs(options: Options) {
           durationSamples: project.durationSamples,
           sampleRate: project.sampleRate,
           normalization: "unicode_nfkc_lower_v1",
-          anchors: resolveLyricsAnchors(project).filter(
-            (anchor) =>
-              anchor.lyricsDocumentId === document.id && anchor.analysisRevisionId === revision.id,
-          ),
+          anchors: alignmentWindows(project, document, revision.id),
           packId: pack?.id ?? "unsupported",
           runtimeId: pack?.runtime ?? "unavailable",
           artifacts:
@@ -564,4 +567,47 @@ export async function openAlignmentJobs(options: Options) {
       });
     },
   };
+}
+
+export { alignmentLanguage };
+
+export function alignmentWindows(
+  project: ProjectContract,
+  document: LyricsDocument,
+  revisionId: string,
+) {
+  const anchors = resolveLyricsAnchors(project).filter(
+    (anchor) => anchor.lyricsDocumentId === document.id && anchor.analysisRevisionId === revisionId,
+  );
+  if (
+    anchors.length ||
+    document.suppliedTimingKind !== "line" ||
+    project.activeView?.lyricsDocumentId !== document.id ||
+    project.activeView.analysisRevisionId !== revisionId
+  )
+    return anchors;
+  // Constrain the acoustic search to each supplied line. Never feed estimated
+  // playback cues to the aligner or override explicit user anchors.
+  const alignment = materializeEffectiveTimeline(project).lyricsAlignment;
+  if (!alignment || alignment.provenance) return anchors;
+  const times = new Map(alignment.lineOccurrences.map((item) => [item.lineId, item.timing]));
+  const tokens = Map.groupBy(document.tokens, (token) => token.lineId);
+  const windows: LyricsAnchor[] = [];
+  for (const line of document.lines) {
+    const words = tokens.get(line.id);
+    const timing = times.get(line.id);
+    if (!words?.length || timing?.state !== "matched") continue;
+    if (timing.startSample < (windows.at(-1)?.endSample ?? 0) || windows.length >= 1000)
+      return anchors;
+    windows.push({
+      id: "anchor_line_" + windows.length,
+      lyricsDocumentId: document.id,
+      analysisRevisionId: revisionId,
+      firstTokenId: words[0]!.id,
+      lastTokenId: words.at(-1)!.id,
+      startSample: timing.startSample,
+      endSample: timing.endSample,
+    });
+  }
+  return windows;
 }

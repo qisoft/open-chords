@@ -25,7 +25,11 @@ type YouTubeServiceOptions = {
   network: NetworkMode;
   metadata: YouTubeMetadata;
   player?: YouTubePlayer;
-  openSong?: (url: string) => Promise<{ projectId?: string; songMessage?: string }>;
+  analyzeSong?: (id: string) => Promise<boolean>;
+  openSong?: (
+    url: string,
+    onStage: (stage: "project" | "chords" | "lyrics") => void,
+  ) => Promise<{ projectId?: string; songMessage?: string }>;
   openImportLog?: () => Promise<void>;
   openExternal?: (url: string) => Promise<void>;
 };
@@ -33,6 +37,7 @@ export class YouTubeService {
   readonly #options: YouTubeServiceOptions;
   readonly #unsubscribe: () => void;
   #busy = false;
+  #stage: "audio" | "project" | "chords" | "lyrics" | undefined;
   #epoch = 0;
   #controller: AbortController | null = null;
   constructor(options: YouTubeServiceOptions) {
@@ -79,6 +84,16 @@ export class YouTubeService {
         if (!this.#options.openImportLog) throw new Error("Import log unavailable");
         await this.#options.openImportLog();
       }
+      if (action.type === "analyze_song") {
+        this.#stage = "chords";
+        const ok = await this.#options.analyzeSong?.(action.projectId);
+        song = {
+          projectId: action.projectId,
+          ...(!ok
+            ? { songMessage: "Could not update chords. Check the recording and any manual edits." }
+            : {}),
+        };
+      }
       if (action.type === "open_song") {
         if (network.offline)
           song = { songMessage: "Turn off Offline Mode to import a YouTube song." };
@@ -92,7 +107,10 @@ export class YouTubeService {
           }
           if (!song) {
             attemptedImport = true;
-            song = await this.#options.openSong(action.url);
+            this.#stage = "audio";
+            song = await this.#options.openSong(action.url, (stage) => {
+              this.#stage = stage;
+            });
           }
         }
       }
@@ -108,7 +126,12 @@ export class YouTubeService {
       if (action.type === "set_offline") await network.setOffline(action.offline);
       if (action.type === "cancel") this.cancel();
       if (action.type === "close_player") player?.close();
-      if (!control && action.type !== "open_song" && network.offline)
+      if (
+        !control &&
+        action.type !== "analyze_song" &&
+        action.type !== "open_song" &&
+        network.offline
+      )
         throw new Error("Offline Mode is enabled");
       if (action.type === "refresh") {
         const controller = new AbortController();
@@ -155,6 +178,7 @@ export class YouTubeService {
           };
         });
       return {
+        ...(this.#stage && action.type === "status" ? { songStage: this.#stage } : {}),
         ...song,
         ...(attemptedImport && !song?.projectId && this.#options.openImportLog
           ? { importLogAvailable: true }
@@ -177,7 +201,10 @@ export class YouTubeService {
           ),
       };
     } finally {
-      if (!control) this.#busy = false;
+      if (!control) {
+        this.#busy = false;
+        this.#stage = undefined;
+      }
     }
   }
 }

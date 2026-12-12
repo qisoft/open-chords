@@ -9,6 +9,7 @@ import { PACKAGED_ARCHIVE_PROOF_ARGUMENT } from "../../apps/desktop/src/main/pac
 import { openProjectLibrary } from "../../apps/desktop/src/main/project-library.ts";
 import { prepareArchiveProofFixture } from "../support/archive-proof-fixture.ts";
 import { runInstalledExportProcess } from "../support/installed-export-process.ts";
+import { packageVersion } from "./release-manifest-file.ts";
 
 test.skip(
   process.platform !== "darwin" && process.platform !== "win32",
@@ -28,7 +29,7 @@ test("installed archive round-trip, cancellation and hostile corpus preserve dur
         "out/make/zip",
         process.platform,
         process.arch,
-        `Open Chords-${process.platform}-${process.arch}-0.0.0.zip`,
+        `Open Chords-${process.platform}-${process.arch}-${packageVersion()}.zip`,
       ),
       { dir: join(root, "installed") },
     );

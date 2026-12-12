@@ -46,7 +46,7 @@ function altText(value: ChordValue, diagram: LeadSheetDiagram["diagram"], instru
   }
   const strings = stringNames(diagram.tuning, flats).map(
     (name, index) =>
-      `${name} ${diagram.frets[index] === 0 ? "open" : `fret ${String(diagram.frets[index])}`}`,
+      `${name} ${diagram.frets[index] === -1 ? "muted" : diagram.frets[index] === 0 ? "open" : `fret ${String(diagram.frets[index])}`}`,
   );
   const barre = diagram.barre === null ? "" : `; barre at fret ${String(diagram.barre)}`;
   return `${chordSpokenName(value)}, ${instrument}: ${strings.join(", ")}${barre}`;

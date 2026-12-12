@@ -36,6 +36,9 @@ test("the primary renderer runs only through the hardened application origin", a
 
   try {
     const page = await application.firstWindow();
+    await expect(page.getByRole("heading", { name: "Library" })).toBeVisible();
+    await expect(page.getByLabel("YouTube video URL")).toHaveCount(0);
+    await page.getByRole("button", { name: "Add song", exact: true }).click();
     await expect(page.getByRole("heading", { name: "Open a recording" })).toBeVisible();
     await expect(page.getByRole("button", { name: "Open song" })).toBeVisible();
     await expect(page.getByRole("button", { name: "Choose local recording" })).toBeVisible();

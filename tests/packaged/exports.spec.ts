@@ -17,6 +17,7 @@ import { goldenRecords } from "../support/editor-fixture.ts";
 import { leadSheetProject } from "../support/export-fixture.ts";
 import { runInstalledExportProcess } from "../support/installed-export-process.ts";
 import { inspectPdf } from "../support/pdf-inspection.ts";
+import { packageVersion } from "./release-manifest-file.ts";
 
 test.skip(
   process.platform !== "darwin" && process.platform !== "win32",
@@ -46,7 +47,7 @@ test("installed application generates golden projections and reopens durable Exp
         "zip",
         process.platform,
         process.arch,
-        `Open Chords-${process.platform}-${process.arch}-0.0.0.zip`,
+        `Open Chords-${process.platform}-${process.arch}-${packageVersion()}.zip`,
       ),
       { dir: join(root, "installed") },
     );

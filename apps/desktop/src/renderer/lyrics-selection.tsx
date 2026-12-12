@@ -4,12 +4,15 @@ import type {
   ProjectSnapshotResponse,
 } from "@open-chords/contracts";
 import { LyricsInputSchema, type LyricsInput } from "@open-chords/domain";
+import { Captions, Check, ExternalLink, Search } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
 export function LyricsSelection({
   api,
   snapshot,
+  studio = false,
 }: {
+  studio?: boolean;
   api: OpenChordsDesktopApi;
   snapshot: ProjectSnapshotResponse;
 }) {
@@ -116,6 +119,7 @@ export function LyricsSelection({
           setStatus("");
         }}
       >
+        <Captions size={16} aria-hidden="true" />
         Choose lyrics
       </button>
       <label className="offline-control">
@@ -135,10 +139,7 @@ export function LyricsSelection({
       {open && (
         <fieldset disabled={pending}>
           <legend>Reference Lyrics</legend>
-          <p>
-            Paste lyrics or timed text. Corrections create a new document and retain the previous
-            version.
-          </p>
+          <p>Paste lyrics or timed text. Saving keeps earlier versions.</p>
           <label>
             Lyrics text
             <textarea
@@ -152,8 +153,9 @@ export function LyricsSelection({
             Lyrics language
             <input
               maxLength={35}
-              value={language}
-              onChange={(event) => setLanguage(event.target.value)}
+              placeholder="Unspecified"
+              value={language === "und" ? "" : language}
+              onChange={(event) => setLanguage(event.target.value || "und")}
             />
           </label>
           <label>
@@ -170,72 +172,75 @@ export function LyricsSelection({
               <option value="srt">SRT</option>
             </select>
           </label>
-          <p>
-            Imported timing uses Project Time. Provider timing uses Source Time. Untimed words
-            remain unmatched.
-          </p>
+          <p>Use LRC or WebVTT to include timestamps.</p>
           <button
             className="primary-button"
             type="button"
             disabled={!text.trim()}
             onClick={() => void save()}
           >
+            <Check size={16} aria-hidden="true" />
             Save new Lyrics Document
           </button>
-          <div className="lyrics-search">
-            <label>
-              Track and artist
-              <input
-                maxLength={200}
-                value={query}
-                onChange={(event) => setQuery(event.target.value)}
-              />
-            </label>
-            <button
-              type="button"
-              disabled={offline !== false || !query.trim()}
-              onClick={() =>
-                void network({
-                  type: "search",
-                  provider: "lrclib",
-                  query,
-                  projectId: snapshot.project.id,
-                })
-              }
-            >
-              Search LRCLIB
-            </button>
-            <button
-              type="button"
-              disabled={offline !== false || !query.trim()}
-              onClick={() => void network({ type: "open_genius", query })}
-            >
-              Open Genius search
-            </button>
-            <p>Genius opens in your browser for metadata and links only.</p>
-            <label>
-              YouTube video ID
-              <input
-                maxLength={11}
-                value={videoId}
-                onChange={(event) => setVideoId(event.target.value)}
-              />
-            </label>
-            <button
-              type="button"
-              disabled={offline !== false || !/^[A-Za-z0-9_-]{11}$/.test(videoId)}
-              onClick={() =>
-                void network({
-                  type: "search",
-                  provider: "youtube",
-                  query: videoId,
-                  projectId: snapshot.project.id,
-                })
-              }
-            >
-              Find subtitle tracks
-            </button>
-          </div>
+          <details open={!studio}>
+            <summary>Search for lyrics or subtitles</summary>
+            <div className="lyrics-search">
+              <label>
+                Track and artist
+                <input
+                  maxLength={200}
+                  value={query}
+                  onChange={(event) => setQuery(event.target.value)}
+                />
+              </label>
+              <button
+                type="button"
+                disabled={offline !== false || !query.trim()}
+                onClick={() =>
+                  void network({
+                    type: "search",
+                    provider: "lrclib",
+                    query,
+                    projectId: snapshot.project.id,
+                  })
+                }
+              >
+                <Search size={16} aria-hidden="true" />
+                Search LRCLIB
+              </button>
+              <button
+                type="button"
+                disabled={offline !== false || !query.trim()}
+                onClick={() => void network({ type: "open_genius", query })}
+              >
+                <ExternalLink size={16} aria-hidden="true" />
+                Open Genius search
+              </button>
+              <p>Genius opens in your browser for metadata and links only.</p>
+              <label>
+                YouTube video ID
+                <input
+                  maxLength={11}
+                  value={videoId}
+                  onChange={(event) => setVideoId(event.target.value)}
+                />
+              </label>
+              <button
+                type="button"
+                disabled={offline !== false || !/^[A-Za-z0-9_-]{11}$/.test(videoId)}
+                onClick={() =>
+                  void network({
+                    type: "search",
+                    provider: "youtube",
+                    query: videoId,
+                    projectId: snapshot.project.id,
+                  })
+                }
+              >
+                Find subtitle tracks
+              </button>
+            </div>
+          </details>
           {candidates.length > 0 && (
             <ul aria-label="Lyrics candidates">
               {candidates.map((candidate) => (
@@ -265,7 +270,9 @@ export function LyricsSelection({
       )}
       {selected && (
         <p className="lyrics-provenance">
-          {selected.provenance.provider} · {selected.language} · {selected.suppliedTimingKind}
+          {selected.provenance.provider} ·{" "}
+          {selected.language === "und" ? "Language unknown" : selected.language} ·{" "}
+          {selected.suppliedTimingKind}
           {selected.attribution.length > 0 ? ` · ${selected.attribution.join(" · ")}` : ""}
           {selected.notices.length > 0 ? ` · ${selected.notices.join(" · ")}` : ""}
         </p>

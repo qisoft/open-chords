@@ -77,7 +77,7 @@ import {
   workspacePlaybackAlertCategory,
 } from "../support/installed-workspace-playback-diagnostics.ts";
 import { PDF_GOLDEN_SHA256, PDF_GOLDEN_LOSSES } from "../support/pdf-golden.ts";
-import { readStagedReleaseManifest } from "./release-manifest-file.ts";
+import { packageVersion, readStagedReleaseManifest } from "./release-manifest-file.ts";
 
 test.skip(
   process.platform !== "darwin" && process.platform !== "win32",
@@ -106,7 +106,7 @@ const archivePath = join(
   "zip",
   process.platform,
   process.arch,
-  `${PRODUCT_NAME}-${process.platform}-${process.arch}-0.0.0.zip`,
+  `${PRODUCT_NAME}-${process.platform}-${process.arch}-${packageVersion()}.zip`,
 );
 const packageRoot = realpathSync(mkdtempSync(join(tmpdir(), "open-chords-installed-")));
 const externalOutputDirectories: string[] = [];
@@ -2079,6 +2079,7 @@ for (const firstOutcome of ["cancel", "refusal"] as const) {
       const visible = element => element?.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) === true;
       let choose;
       while (Date.now() < deadline) {
+        document.querySelector(".add-song")?.click();
         choose = [...document.querySelectorAll('.empty-workspace button')].find(button => button.textContent.trim() === "Choose local recording" && !button.disabled && visible(button));
         if (choose) break;
         await new Promise(resolve => setTimeout(resolve, 25));
@@ -3634,6 +3635,7 @@ async function evaluatePackagedMedia(
         }
         throw new Error(message);
       };
+      (await waitFor(()=>document.querySelector(".song-entry"),"library did not load")).click();
       const playButton = await waitFor(
         () => {
           const candidate = document.querySelector('button[aria-label="Play"]');

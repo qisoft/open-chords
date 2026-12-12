@@ -39,6 +39,9 @@ export default defineConfig(({ mode }) => {
       mainFields: ["module", "main"],
     },
     define: {
+      OPEN_CHORDS_FUSION_BUILD: existsSync("dist/fusion/manifest.json")
+        ? readFileSync("dist/fusion/manifest.json", "utf8")
+        : "null",
       "import.meta.url": "require('node:url').pathToFileURL(__filename).href",
       OPEN_CHORDS_EMBEDDED_ACQUISITION_MANIFEST_SHA256: JSON.stringify(acquisitionManifestHash),
       OPEN_CHORDS_EMBEDDED_ACQUISITION_POLICY_SHA256: JSON.stringify(

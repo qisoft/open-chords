@@ -49,6 +49,10 @@ export function PracticeControls({
     value === null || current?.assertion.state === "abstained"
       ? null
       : chordDiagram(value, practice.instrument);
+  const first =
+    diagram?.kind === "strings" ? Math.max(1, Math.min(...diagram.frets.filter((f) => f >= 0))) : 1;
+  const rows =
+    diagram?.kind === "strings" ? Math.max(4, Math.max(...diagram.frets) - first + 1) : 4;
   const guidance = capoGuidance(presentation?.transposeSemitones ?? 0, practice.instrument);
   return (
     <section className="practice-panel" aria-label="Practice and chord presentation">
@@ -220,32 +224,34 @@ export function PracticeControls({
           <>
             <svg
               role="img"
-              aria-label={`${practice.instrument === "guitar" ? "Guitar" : "Ukulele"} diagram: frets ${diagram.frets.join(", ")}${diagram.barre === null ? "" : `; barre ${diagram.barre}`}`}
+              aria-label={`${practice.instrument === "guitar" ? "Guitar" : "Ukulele"} diagram: frets ${diagram.frets.map((f) => (f < 0 ? "muted" : f)).join(", ")}${diagram.barre === null ? "" : `; barre ${diagram.barre}`}`}
               viewBox="0 0 180 110"
             >
-              {Array.from({ length: 5 }, (_, index) => (
+              {Array.from({ length: rows + 1 }, (_, index) => (
                 <line
                   key={index}
                   x1={20}
-                  y1={25 + index * 17}
+                  y1={25 + (index * 68) / rows}
                   x2={160}
-                  y2={25 + index * 17}
+                  y2={25 + (index * 68) / rows}
                   stroke="currentColor"
                 />
               ))}
               {diagram.frets.map((fret, index) => {
                 const x = 20 + (index * 140) / (diagram.frets.length - 1);
-                const first = Math.max(1, Math.min(...diagram.frets));
                 return (
                   <g key={index}>
                     <line x1={x} y1={25} x2={x} y2={93} stroke="currentColor" />
                     <text x={x} y={14} textAnchor="middle" fill="currentColor" fontSize={10}>
-                      {fret}
+                      {fret < 0 ? "×" : fret}
+                    </text>
+                    <text x={x} y={106} textAnchor="middle" fill="currentColor" fontSize={10}>
+                      {diagram.frets.length - index}
                     </text>
                     {fret > 0 && (
                       <circle
                         cx={x}
-                        cy={33 + (fret - first) * 17}
+                        cy={25 + ((fret - first + 0.5) * 68) / rows}
                         r={6}
                         fill="var(--color-focus)"
                       />
@@ -255,7 +261,7 @@ export function PracticeControls({
               })}
             </svg>
             <span>
-              Frets {diagram.frets.join(" · ")}
+              Frets {diagram.frets.map((f) => (f < 0 ? "×" : f)).join(" · ")}
               {diagram.barre === null ? "; 0 = open" : `; barre fret ${diagram.barre}`}
             </span>
           </>

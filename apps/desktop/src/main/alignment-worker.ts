@@ -139,7 +139,7 @@ export function createContainedAlignmentWorker(options: Options): AlignmentWorke
       const request = canonicalSerialize({
         recipe: input.recipe,
         recipeHash: input.recipeHash,
-        document: input.document,
+        document: { ...input.document, language: pack.language },
         audioHash: await digestFile(join(prepared.workspace, "audio.wav")),
       });
       if (Buffer.byteLength(request) > 256 * 1024)

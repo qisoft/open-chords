@@ -1,0 +1,304 @@
+import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
+import { constants, createReadStream, createWriteStream } from "node:fs";
+import { copyFile, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { dirname, join } from "node:path";
+import { pipeline } from "node:stream/promises";
+import { promisify } from "node:util";
+
+import type { FusionAction, FusionStatus } from "@open-chords/contracts";
+
+import { assets } from "./fusion-assets.ts";
+import type { NetworkMode } from "./network-mode.ts";
+
+type Build = {
+  sha: string;
+  worker: string;
+  platform: string;
+  arch: string;
+  bytes: number;
+  revision?: string;
+};
+declare const OPEN_CHORDS_FUSION_BUILD: Build | null;
+type Asset = (typeof assets)[number];
+const size = async (path: string) => (await stat(path).catch(() => null))?.size ?? 0;
+const exists = async (path: string) => !!(await stat(path).catch(() => null));
+const clear = (path: string) => rm(path, { recursive: true, force: true });
+async function hash(path: string, signal?: AbortSignal) {
+  const h = createHash("sha256");
+  for await (const chunk of createReadStream(path, { signal })) h.update(chunk);
+  return h.digest("hex");
+}
+async function download(
+  asset: Asset,
+  path: string,
+  signal: AbortSignal,
+  progress: (n: number) => void,
+) {
+  let offset = await size(path);
+  let url = new URL(asset.url);
+  for (let redirects = 0; redirects < 8; redirects++) {
+    const response = await fetch(url, {
+      redirect: "manual",
+      headers: {
+        "Accept-Encoding": "identity",
+        ...(offset ? { Range: "bytes=" + offset + "-" } : {}),
+      },
+      signal: AbortSignal.any([signal, AbortSignal.timeout(3600000)]),
+    });
+    if (response.status >= 300 && response.status < 400) {
+      await response.body?.cancel();
+      const next = new URL(response.headers.get("location") ?? "", url);
+      if (
+        next.protocol !== "https:" ||
+        next.username ||
+        next.password ||
+        !(
+          next.origin === new URL(asset.url).origin ||
+          next.hostname.endsWith(".hf.co") ||
+          next.hostname.endsWith(".huggingface.co")
+        )
+      )
+        throw Error("redirect");
+      url = next;
+      continue;
+    }
+    if (response.status === 200) offset = 0;
+    else if (
+      response.status !== 206 ||
+      response.headers.get("content-range") !==
+        "bytes " + offset + "-" + (asset.bytes - 1) + "/" + asset.bytes
+    ) {
+      await response.body?.cancel();
+      throw Error("range");
+    }
+    if (!response.body) throw Error("body");
+    await pipeline(
+      response.body,
+      async function* (chunks) {
+        for await (const chunk of chunks) {
+          offset += chunk.length;
+          if (offset > asset.bytes) throw Error("overflow");
+          progress(offset);
+          yield chunk;
+        }
+      },
+      createWriteStream(path, { flags: offset ? "a" : "w", mode: 0o600 }),
+      { signal },
+    );
+    if (offset !== asset.bytes) throw Error("incomplete");
+    return;
+  }
+  throw Error("redirects");
+}
+export class FusionStore {
+  readonly root: string;
+  readonly active: string;
+  readonly stage: string;
+  readonly previous: string;
+  readonly info: FusionStatus;
+  readonly revision: string;
+  private controller?: AbortController;
+  private task = Promise.resolve();
+  private stop: () => void;
+  private users = 0;
+  readonly network: NetworkMode;
+  readonly resources: string;
+  readonly build: Build;
+  readonly files: Asset[];
+  private constructor(
+    stateRoot: string,
+    network: NetworkMode,
+    resources: string,
+    build: Build,
+    files: Asset[],
+  ) {
+    this.network = network;
+    this.resources = resources;
+    this.build = build;
+    this.files = files;
+    this.root = join(stateRoot, "fusion-pack");
+    this.active = join(this.root, "active");
+    this.stage = join(this.root, "staging");
+    this.previous = join(this.root, "previous");
+    this.revision = createHash("sha256")
+      .update(JSON.stringify([build.revision ?? build.sha, build.worker, files]))
+      .digest("hex");
+    const total = files.reduce((sum, f) => sum + f.bytes, 0);
+    this.info = {
+      state: "missing",
+      installed: false,
+      dismissed: false,
+      received: 0,
+      total,
+      disk: total + build.bytes,
+    };
+    this.stop = network.subscribe(() => {
+      if (network.offline) this.controller?.abort();
+    });
+  }
+  static async open(
+    stateRoot: string,
+    network: NetworkMode,
+    resources: string,
+    build = typeof OPEN_CHORDS_FUSION_BUILD === "undefined" ? null : OPEN_CHORDS_FUSION_BUILD,
+    files = assets,
+  ) {
+    if (!build || build.platform !== process.platform || build.arch !== process.arch)
+      return undefined;
+    const store = new FusionStore(stateRoot, network, resources, build, files);
+    try {
+      if (!(await exists(store.active)) && (await exists(store.previous)))
+        await rename(store.previous, store.active);
+      if (await exists(store.previous)) await clear(store.previous);
+      store.info.dismissed = !!(await size(join(store.root, "dismissed")));
+      await store.inspect();
+      if (await exists(store.stage)) {
+        store.info.state = "paused";
+        store.info.received = 0;
+        for (const file of files)
+          store.info.received += Math.min(file.bytes, await size(join(store.stage, file.name)));
+      }
+      return store;
+    } catch {
+      store.stop();
+      return undefined;
+    }
+  }
+  private async inspect() {
+    const info = this.info;
+    info.installed = await exists(this.active);
+    info.state = info.installed ? "update" : "missing";
+    info.received = 0;
+    if ((await readFile(join(this.active, "installed"), "utf8").catch(() => "")) !== this.revision)
+      return;
+    if (
+      !(await size(
+        join(this.active, process.platform === "win32" ? "py/python.exe" : "py/bin/python3.12"),
+      ))
+    )
+      return;
+    if ((await hash(join(this.active, "align.py")).catch(() => "")) !== this.build.worker) return;
+    for (const f of this.files) if ((await size(join(this.active, f.name))) !== f.bytes) return;
+    info.state = "ready";
+    info.received = info.total;
+  }
+  acquire() {
+    if (this.info.state !== "ready") return undefined;
+    this.users++;
+    return {
+      root: this.active,
+      release: () => {
+        this.users--;
+      },
+    };
+  }
+  async action(action: FusionAction) {
+    const info = this.info;
+    if (action === "dismiss") {
+      await mkdir(this.root, { recursive: true });
+      await writeFile(join(this.root, "dismissed"), "1");
+      info.dismissed = true;
+    }
+    if (action === "pause" || action === "cancel") this.controller?.abort();
+    if (action === "cancel") await this.task;
+    if (!this.controller && ["install", "remove", "cancel"].includes(action)) {
+      if (this.users) return { ...info, error: "Wait for the current song to finish syncing." };
+      if (action === "install" && this.network.offline)
+        return { ...info, error: "Turn off Offline mode to download models." };
+      const controller = new AbortController();
+      this.controller = controller;
+      delete info.error;
+      info.state = action === "install" ? "downloading" : "removing";
+      this.task = (async () => {
+        if (action === "install") await this.install(controller.signal);
+        else {
+          await clear(this.stage);
+          if (action === "remove") {
+            await clear(this.active);
+            await mkdir(this.root, { recursive: true });
+            await writeFile(join(this.root, "dismissed"), "1");
+            info.dismissed = true;
+          }
+        }
+        await this.inspect();
+      })()
+        .catch((e: unknown) => {
+          info.state = controller.signal.aborted ? "paused" : "failed";
+          if (!controller.signal.aborted)
+            info.error =
+              e instanceof Error && "code" in e && e.code === "ENOSPC"
+                ? "Free up disk space and retry."
+                : "Installation incomplete. Check your connection and free space, then retry.";
+        })
+        .finally(() => {
+          delete this.controller;
+        });
+    }
+    return { ...info };
+  }
+  idle() {
+    return this.task;
+  }
+  close() {
+    this.stop();
+    this.controller?.abort();
+    return this.task;
+  }
+  private async install(signal: AbortSignal) {
+    await mkdir(this.stage, { recursive: true, mode: 0o700 });
+    let completed = 0;
+    for (const file of this.files) {
+      signal.throwIfAborted();
+      const path = join(this.stage, file.name);
+      await mkdir(dirname(path), { recursive: true });
+      if ((await size(path)) >= file.bytes && (await hash(path, signal)) !== file.sha)
+        await clear(path);
+      if (!(await size(path))) {
+        for (const base of [this.active, join(homedir(), ".local/share/open-chords/karaoke-v1")]) {
+          const source = join(base, file.name);
+          if ((await size(source)) === file.bytes && (await hash(source, signal)) === file.sha) {
+            await copyFile(source, path, constants.COPYFILE_FICLONE);
+            break;
+          }
+        }
+      }
+      if ((await size(path)) < file.bytes)
+        await download(file, path, signal, (n) => {
+          this.info.received = completed + n;
+        });
+      if ((await hash(path, signal)) !== file.sha) {
+        await clear(path);
+        throw Error("model integrity");
+      }
+      completed += file.bytes;
+      this.info.received = completed;
+    }
+    this.info.state = "preparing";
+    const archive = join(this.resources, "engine.tgz");
+    if ((await hash(archive, signal)) !== this.build.sha) throw Error("runtime integrity");
+    for (const name of ["py", "deps", "kara", "align.py"]) await clear(join(this.stage, name));
+    const tar =
+      process.platform === "win32"
+        ? join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe")
+        : "/usr/bin/tar";
+    await promisify(execFile)(tar, ["-xzf", archive, "-C", this.stage], {
+      windowsHide: true,
+      signal,
+    });
+    if ((await hash(join(this.stage, "align.py"), signal)) !== this.build.worker)
+      throw Error("worker integrity");
+    await writeFile(join(this.stage, "installed"), this.revision);
+    signal.throwIfAborted();
+    await clear(this.previous);
+    if (await exists(this.active)) await rename(this.active, this.previous);
+    try {
+      await rename(this.stage, this.active);
+    } catch (error) {
+      if (await exists(this.previous)) await rename(this.previous, this.active);
+      throw error;
+    }
+    await clear(this.previous);
+  }
+}

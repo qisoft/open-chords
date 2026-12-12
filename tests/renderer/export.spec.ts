@@ -40,6 +40,7 @@ test("the export dialog saves a committed JSON view and reopens its Receipt", as
       join(root, "score.json"),
     );
     let page = await application.firstWindow();
+    await page.locator(".song-entry").first().click();
     await page.getByRole("button", { name: "Export Project", exact: true }).click();
     await page.getByRole("button", { name: "Save JSON", exact: true }).click();
     await expect(page.getByRole("status").filter({ hasText: "Export saved" })).toBeVisible();
@@ -78,6 +79,7 @@ test("the export dialog saves a committed JSON view and reopens its Receipt", as
     await application.close();
     application = await launch();
     page = await application.firstWindow();
+    await page.locator(".song-entry").first().click();
     await page.getByRole("button", { name: "Export Project", exact: true }).click();
     await expect(page.getByText("score.json", { exact: true })).toBeVisible();
     await application.evaluate(({ dialog }) => {

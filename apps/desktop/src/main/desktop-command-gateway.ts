@@ -95,6 +95,11 @@ export type ProjectAuthority = {
     project: ProjectContract;
     projectRevisionId: string;
   } | null>;
+  songSummary?(
+    id: string,
+  ):
+    | { title: string; durationSeconds: number; hasLyrics: boolean; chordsReady: boolean }
+    | undefined;
   listProjects(): readonly {
     compatibility?: "read_only" | "writable";
     projectId: string;
@@ -123,6 +128,7 @@ export type DesktopGatewayResult = {
 };
 
 export type ModelGatewayService = {
+  fusion?: import("./fusion-store.ts").FusionStore | undefined;
   store: ModelStore;
   network: NetworkMode;
   getRuntime(): Promise<ModelRuntimeInfo>;
@@ -536,6 +542,7 @@ export class DesktopCommandGateway {
           project.projectRevisionId !== undefined,
       )
       .map(({ compatibility, projectId, projectRevisionId }) => ({
+        ...this.#authority.songSummary?.(projectId),
         compatibility,
         projectId,
         projectRevisionId,
@@ -613,7 +620,7 @@ export class DesktopCommandGateway {
         ),
       };
     const control = command.action.type === "cancel";
-    const status = command.action.type === "status";
+    const status = command.action.type === "status" || command.action.type === "karaoke";
     if (
       status
         ? this.#alignmentStatusBusy
@@ -671,6 +678,32 @@ export class DesktopCommandGateway {
           command,
         ),
       };
+    if (command.action.type === "fusion") {
+      try {
+        const fusion = await models.fusion?.action(command.action.action);
+        return {
+          action: "none",
+          response: DesktopResponseSchema.parse({
+            ...responseEnvelope(command),
+            type: "models.result",
+            offline: models.network.offline,
+            runtime: await models.getRuntime(),
+            packs: [],
+            ...(fusion ? { fusion } : {}),
+          }),
+        };
+      } catch {
+        return {
+          action: "none",
+          response: errorResponse(
+            "capability_unavailable",
+            "Karaoke models unavailable",
+            true,
+            command,
+          ),
+        };
+      }
+    }
     const control = command.action.type === "cancel" || command.action.type === "set_offline";
     if (control ? this.#modelsControlBusy : this.#modelsBusy)
       return {

@@ -4,6 +4,7 @@ import type {
   OpenChordsDesktopApi,
   ProjectSnapshotResponse,
 } from "@open-chords/contracts";
+import { Archive, FileDown, FileJson, Share, X } from "lucide-react";
 import { useRef, useState } from "react";
 
 const omissionLabels: Record<string, string> = {
@@ -95,18 +96,23 @@ export function ExportProject({
         if (open && !pending) void perform({ type: "list", projectId: snapshot.project.id });
       }}
     >
-      <Dialog.Trigger>Export Project</Dialog.Trigger>
+      <Dialog.Trigger>
+        <Share size={16} aria-hidden="true" />
+        Export Project
+      </Dialog.Trigger>
       <Dialog.Portal>
         <Dialog.Backdrop className="model-packs-backdrop" />
         <Dialog.Popup className="model-packs export-project">
           <header>
-            <Dialog.Title>Export Project</Dialog.Title>
-            <Dialog.Close>Close</Dialog.Close>
+            <Dialog.Title>
+              <Share size={22} aria-hidden="true" />
+              Export Project
+            </Dialog.Title>
+            <Dialog.Close aria-label="Close">
+              <X size={18} />
+            </Dialog.Close>
           </header>
-          <p>
-            Open Chords JSON v1.0 captures the saved Active View, including selected lyrics and
-            timing. Save any draft edits before exporting.
-          </p>
+          <p>Save any draft edits first. JSON includes the current chords, lyrics and timing.</p>
           <label>
             Export Profile{" "}
             <select
@@ -120,10 +126,7 @@ export function ExportProject({
               <option value="original">Original presentation</option>
             </select>
           </label>
-          <p>
-            The snapshot includes the original analysis and effective timeline. Original
-            presentation removes transpose and beginner display transforms.
-          </p>
+          <p>Choose Original to remove transposition and simplified chords.</p>
           <button
             type="button"
             disabled={pending || snapshot.project.activeView === null}
@@ -136,14 +139,11 @@ export function ExportProject({
               })
             }
           >
+            <FileJson size={16} aria-hidden="true" />
             Save JSON
           </button>
           <h3>Lead sheet and lyrics</h3>
-          <p>
-            ChordPro and PDF keep exact chord symbols and selected lyrics. PDF uses an embedded-font
-            A4 layout that you can print from your PDF viewer. LRC includes only validated
-            lyric-line onsets. Each Receipt reports the details its format cannot preserve.
-          </p>
+          <p>Print an A4 sheet, save a ChordPro file or export timed lines as LRC.</p>
           {(
             [
               ["save_chordpro", "Save ChordPro"],
@@ -165,15 +165,12 @@ export function ExportProject({
                 );
               }}
             >
+              <FileDown size={16} aria-hidden="true" />
               {label}
             </button>
           ))}
           <h3>Portable Project Archive</h3>
-          <p>
-            The archive keeps every retained Analysis Revision, edit, Lyrics Document, practice
-            setting and Export Receipt. Source media stays outside it unless you include the
-            verified Project Range.
-          </p>
+          <p>Keep all versions, edits, lyrics, practice settings and export receipts.</p>
           <label className={"export-option"}>
             <input
               type={"checkbox"}
@@ -182,7 +179,7 @@ export function ExportProject({
               onChange={(event) => setIncludeMedia(event.target.checked)}
               data-testid={"exports.archive.include-media"}
             />
-            Include verified Project Range media
+            Include audio for this song
           </label>
           <button
             type={"button"}
@@ -197,6 +194,7 @@ export function ExportProject({
             }
             data-testid={"exports.archive.save"}
           >
+            <Archive size={16} aria-hidden="true" />
             Save Project Archive
           </button>
           {saving && (
@@ -214,8 +212,7 @@ export function ExportProject({
               Retry Receipt recovery
             </button>
           )}
-          <h3>Export Receipts</h3>
-          {result?.receipts.length === 0 && <p>No exports recorded.</p>}
+          {!!result?.receipts.length && <h3>Export Receipts</h3>}
           {result?.receipts.map((receipt) => (
             <section key={receipt.id} aria-label={`Export ${receipt.displayName}`}>
               <h4 className="model-reference">{receipt.displayName}</h4>

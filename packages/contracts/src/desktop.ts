@@ -7,7 +7,11 @@ import {
 } from "@open-chords/domain";
 import { z } from "zod";
 
-import { AlignmentActionSchema, AlignmentJobSummarySchema } from "./alignment.ts";
+import {
+  AlignmentActionSchema,
+  AlignmentJobSummarySchema,
+  KaraokeTimingSchema,
+} from "./alignment.ts";
 import {
   ArchiveImportRejectionSchema,
   ExportActionSchema,
@@ -27,6 +31,7 @@ export { DesktopMessageIdSchema } from "./identifiers.ts";
 import { LyricsCandidateSchema, LyricsSearchSchema } from "./lyrics.ts";
 import {
   ModelActionSchema,
+  FusionStatusSchema,
   ModelPackInfoSchema,
   ModelRemovalImpactSchema,
   ModelRuntimeInfoSchema,
@@ -312,6 +317,7 @@ export const DesktopResponseSchema = z.discriminatedUnion("type", [
     ...correlatedEnvelope,
     type: z.literal("youtube.result"),
     projectId: DesktopProjectIdSchema.optional(),
+    songStage: z.enum(["audio", "project", "chords", "lyrics"]).optional(),
     songMessage: z.string().max(250).optional(),
     importLogAvailable: z.boolean().optional(),
     acquisitionJobs: z.array(AcquisitionJobSummarySchema).max(100),
@@ -324,11 +330,13 @@ export const DesktopResponseSchema = z.discriminatedUnion("type", [
     type: z.literal("alignment.result"),
     projectId: DesktopProjectIdSchema,
     jobs: z.array(AlignmentJobSummarySchema).max(100),
+    karaoke: KaraokeTimingSchema.optional(),
   }),
   z.strictObject({
     ...correlatedEnvelope,
     type: z.literal("models.result"),
     offline: z.boolean(),
+    fusion: FusionStatusSchema.optional(),
     packs: z.array(ModelPackInfoSchema).max(2),
     runtime: ModelRuntimeInfoSchema,
     removal: ModelRemovalImpactSchema.optional(),
@@ -370,6 +378,10 @@ export const DesktopResponseSchema = z.discriminatedUnion("type", [
       .array(
         z.strictObject({
           compatibility: z.enum(["read_only", "writable"]),
+          title: z.string().max(500).optional(),
+          durationSeconds: z.number().nonnegative().optional(),
+          hasLyrics: z.boolean().optional(),
+          chordsReady: z.boolean().optional(),
           projectId: DesktopProjectIdSchema,
           projectRevisionId: DesktopProjectRevisionIdSchema,
         }),

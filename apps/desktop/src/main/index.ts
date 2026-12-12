@@ -28,6 +28,7 @@ import { EXPECTED_CONTAINMENT_MANIFEST_SHA256 } from "./containment-build-metada
 import { blockCpuWorkAfterIncompleteCleanup } from "./cpu-work.ts";
 import { CLEANUP_ARGUMENT, runDataCleanup } from "./data-cleanup.ts";
 import { installDesktopIpc, publishProjectEvent } from "./desktop-ipc.ts";
+import { FusionStore } from "./fusion-store.ts";
 import { LocalMediaService } from "./local-media.ts";
 import { openLyricsDiscovery, type LyricsDiscovery } from "./lyrics-discovery.ts";
 import { ManualUpdates } from "./manual-updates.ts";
@@ -57,7 +58,7 @@ import { presentDesktopWindow } from "./window-lifecycle.ts";
 import { createYouTubeImportLog } from "./youtube-import-log.ts";
 import { IsolatedYouTubePlayer, isYouTubePlayerSession } from "./youtube-player.ts";
 import { YouTubeService } from "./youtube-service.ts";
-import { openYouTubeSong } from "./youtube-song.ts";
+import { openYouTubeSong, recognizeChords } from "./youtube-song.ts";
 import { YouTubeMetadata } from "./youtube-source.ts";
 
 if (
@@ -191,6 +192,7 @@ if (
   const MEDIA_CLEANUP_TIMEOUT_MS = 30_000;
   const ownsSingleInstance = app.requestSingleInstanceLock();
   let updates: ManualUpdates | null = null;
+  let fusion: FusionStore | undefined;
   let modelStore: ModelStore | null = null;
   let alignmentService: AlignmentService | null = null;
   let lyricsDiscovery: LyricsDiscovery | null = null;
@@ -218,7 +220,7 @@ if (
           projectExports?.cancel();
           youtube?.close();
           try {
-            await acquisition?.close();
+            await Promise.all([acquisition?.close(), fusion?.close()]);
           } finally {
             try {
               await alignmentService?.dispose();
@@ -323,7 +325,27 @@ if (
           stateRoot,
         };
         youtube = new YouTubeService({
-          openSong: async (url) => {
+          analyzeSong: async (id) => {
+            const snapshot = await projectLibrary.getSnapshot(id);
+            if (!snapshot) return false;
+            const { activeView, editLayers, lyricsAlignments } = snapshot.project;
+            if (
+              editLayers.some(
+                (layer) => layer.id === activeView?.editLayerId && layer.transactions.length,
+              ) ||
+              lyricsAlignments.some(
+                (item) => item.id === activeView?.lyricsAlignmentId && item.provenance?.recipe,
+              )
+            )
+              return false;
+            return recognizeChords(
+              { runtime: validationRuntime, library: projectLibrary, stateRoot },
+              id,
+              localMedia,
+              true,
+            ).catch(() => false);
+          },
+          openSong: async (url, onStage) => {
             importLog.trace(
               `import_started platform=${process.platform} arch=${process.arch} policy=${EXPECTED_ACQUISITION_POLICY_SHA256}`,
             );
@@ -332,7 +354,7 @@ if (
               return { songMessage: "The audio importer is unavailable in this build." };
             }
             try {
-              return await openYouTubeSong(songOptions, url);
+              return await openYouTubeSong({ ...songOptions, onStage }, url);
             } catch (error) {
               importLog.trace(`import_error=${acquisitionProofFailureChain(error)}`);
               throw error;
@@ -380,6 +402,8 @@ if (
           },
           network,
         });
+        const resources = app.isPackaged ? process.resourcesPath : join(app.getAppPath(), "dist");
+        fusion = await FusionStore.open(stateRoot, network, join(resources, "fusion"));
         const localMedia = new LocalMediaService({
           library: projectLibrary,
           pickFile: async () => {
@@ -439,6 +463,11 @@ if (
               : {}),
           });
           alignmentService = await openAlignmentService({
+            fusion,
+            containment: {
+              root: join(resources, "containment"),
+              hash: EXPECTED_CONTAINMENT_MANIFEST_SHA256,
+            },
             runtimeManifestHash: EXPECTED_ALIGNMENT_MANIFEST_SHA256,
             stateRoot,
             modelStore,
@@ -505,6 +534,7 @@ if (
           ...(alignmentService ? { alignment: alignmentService } : {}),
           models: {
             store: modelStore,
+            fusion,
             network,
             getRuntime,
             references: () => projectLibrary.listModelReferences(),

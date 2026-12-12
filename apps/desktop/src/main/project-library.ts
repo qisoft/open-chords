@@ -502,6 +502,28 @@ export class ProjectLibrary {
     });
   }
 
+  songSummary(id: string) {
+    const stored = this.#entries.get(id)?.revision?.payload;
+    if (!stored) return undefined;
+    const project = stored.envelope.payload;
+    const song = project.extensions["openchords.youtube"];
+    const path = stored.records.sources
+      .find((source) => source.id === stored.records.projectRange.sourceId)
+      ?.locators.find((locator) => locator.kind === "local_file")?.path;
+    const title =
+      song && typeof song === "object" && "title" in song && typeof song.title === "string"
+        ? song.title
+        : path
+          ? basename(path)
+          : id;
+    return {
+      title: title.slice(0, 500),
+      durationSeconds: project.durationSamples / project.sampleRate,
+      hasLyrics: !!project.activeView?.lyricsDocumentId,
+      chordsReady: !!project.activeView,
+    };
+  }
+
   listProjects(): ProjectLibraryListEntry[] {
     return [...this.#entries.entries()]
       .map(([projectId, entry]) => ({
@@ -1082,6 +1104,7 @@ export class ProjectLibrary {
   }
 
   async publishAnalysisRevision(input: {
+    activateUnedited?: boolean;
     attemptId: string;
     canonicalAudioFingerprint: string;
     expectedProjectRevisionId: string;
@@ -1152,18 +1175,43 @@ export class ProjectLibrary {
         hash: expectedManifestHash,
         manifest: input.manifest,
       });
-      if (project.activeView === null) {
+      const active = project.activeView;
+      const alignment = project.lyricsAlignments.find(
+        (item) => item.id === active?.lyricsAlignmentId,
+      );
+      if (
+        input.activateUnedited &&
+        active &&
+        (project.editLayers.find((layer) => layer.id === active.editLayerId)?.transactions.length ||
+          alignment?.provenance?.recipe)
+      )
+        return { stale: true };
+      if (!active || input.activateUnedited) {
         const editLayerId = `edit_${randomUUID().replaceAll("-", "")}`;
         project.editLayers.push({
           analysisRevisionId: candidate.id,
           id: editLayerId,
           transactions: [],
         });
+        // Imported line timings belong to the same immutable recording range.
+        // Keep the original alignment and layer intact for revision recovery.
+        const nextAlignment = alignment && {
+          ...alignment,
+          id: "alignment_" + randomUUID().replaceAll("-", ""),
+          analysisRevisionId: candidate.id,
+        };
+        if (nextAlignment) project.lyricsAlignments.push(nextAlignment);
         project.activeView = {
+          ...(nextAlignment
+            ? {
+                lyricsDocumentId: nextAlignment.lyricsDocumentId,
+                lyricsAlignmentId: nextAlignment.id,
+              }
+            : {}),
           analysisRevisionId: candidate.id,
           editHistoryPosition: 0,
           editLayerId,
-          presentation: {
+          presentation: active?.presentation ?? {
             beginnerView: false,
             enharmonicPreference: "contextual",
             transposeSemitones: 0,

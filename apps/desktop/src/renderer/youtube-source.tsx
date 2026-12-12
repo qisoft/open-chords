@@ -1,5 +1,8 @@
 import type { OpenChordsDesktopApi } from "@open-chords/contracts";
+import { ArrowRight } from "lucide-react";
 import { useRef, useState } from "react";
+
+import { AnalysisScreen } from "./analysis-screen.tsx";
 
 export function YouTubeSource({
   api,
@@ -20,7 +23,7 @@ export function YouTubeSource({
     setBusy(true);
     setFailed(false);
     setLogError(false);
-    setMessage("Importing audio, recognizing chords and looking for lyrics…");
+    setMessage("");
     try {
       const result = await api.youtube.perform({ type: "open_song", url: url.trim() });
       if (result.type === "youtube.result" && result.projectId) {
@@ -59,12 +62,19 @@ export function YouTubeSource({
           placeholder="https://www.youtube.com/watch?v=…"
           value={url}
           readOnly={busy}
-          onChange={(event) => setUrl(event.target.value)}
+          onChange={(event) => {
+            setMessage("");
+            setFailed(false);
+            setLogError(false);
+            setUrl(event.target.value);
+          }}
         />
       </label>
       <button className="primary-button" disabled={busy || !url.trim()} type="submit">
         Open song
+        <ArrowRight size={16} aria-hidden="true" />
       </button>
+      {busy && <AnalysisScreen api={api} />}
       {message && <output>{message}</output>}
       {failed && (
         <button

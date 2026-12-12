@@ -5,10 +5,13 @@ import {
 } from "@open-chords/contracts";
 
 import { openAlignmentJobs, type AlignmentWorker } from "./alignment-jobs.ts";
+import { createKaraokeTiming, karaokeInput } from "./karaoke-timing.ts";
 import type { LocalMediaService } from "./local-media.ts";
 import type { ProjectLibrary } from "./project-library.ts";
 
 type Options = Parameters<typeof openAlignmentJobs>[0] & {
+  fusion?: import("./fusion-store.ts").FusionStore | undefined;
+  containment?: { root: string; hash: string };
   library: ProjectLibrary;
   media: LocalMediaService;
   worker: AlignmentWorker;
@@ -27,6 +30,12 @@ export class AlignmentServiceError extends Error {
 }
 export async function openAlignmentService(options: Options) {
   const jobs = await openAlignmentJobs(options);
+  const karaoke = createKaraokeTiming(
+    options.stateRoot,
+    options.media,
+    options.fusion,
+    options.containment,
+  );
   const running = new Map<string, Promise<void>>();
   const pending = new Set<string>();
   let closed = false;
@@ -87,6 +96,22 @@ export async function openAlignmentService(options: Options) {
       const snapshot = await options.library.getSnapshot(action.projectId);
       if (!snapshot)
         throw new AlignmentServiceError("project_not_found", "Alignment Project is unavailable");
+      if (action.type === "karaoke") {
+        const { project } = snapshot;
+        if (
+          project.activeView?.lyricsDocumentId !== action.lyricsDocumentId ||
+          project.activeView.lyricsAlignmentId !== action.alignmentId
+        )
+          throw new AlignmentServiceError("stale_revision", "The selected lyrics changed.");
+        const range = await options.library.getProjectRange(project.id);
+        const source = await options.media.getAnalysisSource(project.id);
+        const input =
+          range && karaokeInput(project, source.canonicalAudioFingerprint, range.startSourceSample);
+        const timing = input
+          ? await karaoke.load(input, project.id, action.retry)
+          : { state: "unavailable" as const };
+        return { projectId: project.id, jobs: [], karaoke: timing };
+      }
       if (action.type === "start") {
         if (snapshot.projectRevisionId !== action.expectedProjectRevisionId)
           throw new AlignmentServiceError(
@@ -154,7 +179,7 @@ export async function openAlignmentService(options: Options) {
       closed = true;
       pending.clear();
       try {
-        await jobs.interrupt();
+        await Promise.all([jobs.interrupt(), karaoke.interrupt()]);
       } finally {
         await Promise.all(running.values());
       }
@@ -162,7 +187,7 @@ export async function openAlignmentService(options: Options) {
     async setSuspended(value: boolean) {
       suspended = value;
       pending.clear();
-      await jobs.interrupt();
+      await Promise.all([jobs.interrupt(), karaoke.interrupt()]);
     },
   };
 }

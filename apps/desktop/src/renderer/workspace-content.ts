@@ -17,6 +17,9 @@ export type WorkspaceLyricLine = Timed & {
   id: string;
   text: string;
   prefix: string;
+  previewEligible?: boolean;
+  estimated?: boolean;
+  corrected?: boolean;
   tokens: WorkspaceLyricToken[];
   state: string;
 };
@@ -36,6 +39,16 @@ export function buildWorkspaceContent(project: ProjectContract) {
     return {
       id: line.id,
       text: document!.text.slice(line.startOffset, line.endOffset),
+      ...(lineMatch?.state === "matched" &&
+      tokens.length > 0 &&
+      document!.suppliedTimingKind === "line" &&
+      !alignment?.provenance &&
+      tokens.every((token) => {
+        const timing = tokenTiming.get(token.id);
+        return timing?.state === "unmatched" && timing.reasonCode === "untimed_reference";
+      })
+        ? { previewEligible: true }
+        : {}),
       prefix: document!.text.slice(line.startOffset, tokens[0]?.startOffset ?? line.endOffset),
       startSample: lineMatch?.state === "matched" ? lineMatch.startSample : null,
       endSample: lineMatch?.state === "matched" ? lineMatch.endSample : null,

@@ -6,9 +6,15 @@ import type { WorkspaceContent } from "./workspace-content.ts";
 
 export function LyricsViewport({
   content,
+  compact,
+  rate,
+  onLine,
   clock,
 }: {
   content: WorkspaceContent;
+  compact?: boolean;
+  rate?: number;
+  onLine?: ((id: string) => void) | undefined;
   clock: PlaybackClock | null;
 }) {
   const [follow, setFollow] = useState(true);
@@ -107,8 +113,8 @@ export function LyricsViewport({
       >
         {content.lines.length === 0 ? (
           <div className="instrumental-message">
-            <strong>Instrumental or no Reference Lyrics</strong>
-            <p>The chord timeline remains available without fabricating lyrical content.</p>
+            <strong>{compact ? "No lyrics found" : "Instrumental or no Reference Lyrics"}</strong>
+            <p>Open the lyrics editor to add a text or search again.</p>
           </div>
         ) : null}
         {blocks.map((block) => (
@@ -122,7 +128,28 @@ export function LyricsViewport({
               else elements.current.set(block.value.id, element);
             }}
           >
-            {block.kind === "lyric" ? (
+            {compact && block.kind === "lyric" ? (
+              <button
+                className="lyric-line"
+                disabled={!onLine && (block.value.startSample === null || !clock)}
+                onClick={() => {
+                  setFollow(true);
+                  onLine?.(block.value.id);
+                  if (block.value.startSample !== null) clock?.seek(block.value.startSample);
+                }}
+              >
+                {rate && (
+                  <time>
+                    {block.value.startSample === null
+                      ? "–"
+                      : Math.floor(block.value.startSample / rate / 60) +
+                        ":" +
+                        String(Math.floor(block.value.startSample / rate) % 60).padStart(2, "0")}
+                  </time>
+                )}
+                {block.value.text}
+              </button>
+            ) : block.kind === "lyric" ? (
               <>
                 <fieldset
                   aria-label={block.value.text}
@@ -154,7 +181,7 @@ export function LyricsViewport({
                 <p>{block.value.chordLabels.join(" · ")}</p>
               </>
             )}
-            {block.value.startSample !== null ? (
+            {(!compact || block.kind !== "lyric") && block.value.startSample !== null ? (
               <button
                 type="button"
                 className="quiet-button"

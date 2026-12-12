@@ -17,6 +17,7 @@ import {
   installYouTubeMediaFixture,
   installYouTubeProviderFixture,
 } from "../support/youtube-provider-fixture.ts";
+import { packageVersion } from "./release-manifest-file.ts";
 
 test.skip(
   process.platform !== "darwin" && process.platform !== "win32",
@@ -35,7 +36,7 @@ test.beforeAll(async () => {
       "zip",
       process.platform,
       process.arch,
-      `Open Chords-${process.platform}-${process.arch}-0.0.0.zip`,
+      `Open Chords-${process.platform}-${process.arch}-${packageVersion()}.zip`,
     ),
     { dir: root },
   );
@@ -71,7 +72,12 @@ async function launchInstalled(seedProject = false) {
   }
   const child = spawn(
     executable,
-    [`--remote-debugging-port=${address.port}`, `--user-data-dir=${state}`],
+    [
+      "--disable-backgrounding-occluded-windows",
+      "--disable-renderer-backgrounding",
+      `--remote-debugging-port=${address.port}`,
+      `--user-data-dir=${state}`,
+    ],
     { stdio: "ignore" },
   );
   const endpoint = `http://127.0.0.1:${address.port}`;
@@ -117,7 +123,7 @@ async function launchInstalled(seedProject = false) {
       .toBe(true);
     const primary = context.pages().find((page) => page.url().startsWith("open-chords://"));
     if (!primary) throw new Error("Installed primary target missing");
-    await expect(primary.getByRole("button", { name: "Open song", exact: true })).toBeVisible();
+    await expect(primary.getByRole("button", { name: "Add song", exact: true })).toBeVisible();
     process.stdout.write("YouTube installed probe: primary ready\n");
     return { child, browser, context, primary, state, libraryBaseline, projectBaseline };
   } catch (error) {
@@ -148,8 +154,12 @@ test("imports a requested live YouTube song into the editor", async () => {
   test.setTimeout(360000);
   const { child, browser, primary, state } = await launchInstalled();
   try {
+    const pageErrors: string[] = [];
+    primary.on("pageerror", (error) => pageErrors.push(error.message));
+    await primary.locator(".add-song").click();
     await primary.getByLabel("YouTube video URL").fill("https://youtu.be/" + videoId);
     await primary.getByRole("button", { name: "Open song", exact: true }).click();
+    await expect(primary.getByRole("dialog", { name: "Song analysis" })).toBeVisible();
     await primary
       .locator(".workspace")
       .or(primary.getByRole("button", { name: "Open import log" }))
@@ -173,6 +183,8 @@ test("imports a requested live YouTube song into the editor", async () => {
       }
       throw new Error("Live song import failed: " + message);
     }
+    await primary.bringToFront();
+    await primary.setViewportSize({ width: 1080, height: 800 });
     await expect(primary.locator(".timeline-chord").first()).toBeVisible();
     await expect(primary.locator(".lyric-line").first()).toBeVisible();
     await primary.getByRole("button", { name: "Play", exact: true }).click();
@@ -184,6 +196,38 @@ test("imports a requested live YouTube song into the editor", async () => {
           .evaluate((audio) => (audio instanceof HTMLAudioElement ? audio.currentTime : 0)),
       )
       .toBeGreaterThan(1);
+    const audio = primary.locator("audio").first();
+    const scrubber = primary.getByRole("slider", { name: "Song position" });
+    const duration = Number(await scrubber.getAttribute("max"));
+    expect(
+      await audio.evaluate((element) =>
+        element instanceof HTMLAudioElement ? element.duration : 0,
+      ),
+    ).toBeCloseTo(duration, 1);
+    await expect.poll(async () => Number(await scrubber.inputValue())).toBeGreaterThan(1);
+    const line = primary.locator(".lyric-line:enabled").first();
+    if (await line.count()) {
+      await line.click();
+      await expect(line.locator("..")).toHaveAttribute("aria-current", "true");
+      const karaoke = primary.getByRole("button", { name: "Karaoke" });
+      await karaoke.click();
+      const stage = primary.locator(".sing-line");
+      await expect(stage).toBeVisible();
+      const before = await stage.getAttribute("style");
+      await expect.poll(() => stage.getAttribute("style")).not.toBe(before);
+      await expect(stage.locator(".sing-chords button[aria-current=true]")).toHaveCount(1);
+      await karaoke.click();
+    }
+    const lateChord = primary.locator("[data-chord]").last();
+    await lateChord.click();
+    await expect
+      .poll(() =>
+        audio.evaluate((element) =>
+          element instanceof HTMLAudioElement ? element.currentTime : 0,
+        ),
+      )
+      .toBeGreaterThan(duration * 0.75);
+    expect(pageErrors).toEqual([]);
     console.log(
       "Song opened and played with",
       await primary.locator(".timeline-chord").count(),
@@ -191,6 +235,16 @@ test("imports a requested live YouTube song into the editor", async () => {
       await primary.locator(".lyric-line").count(),
       "lyric lines",
     );
+    const beforeOpen = await primary.evaluate(() => window.openChords!.project.list());
+    await primary.getByRole("button", { name: "Library", exact: true }).click();
+    await expect(primary.locator(".song-entry")).toHaveCount(1);
+    await primary.locator(".song-entry").click();
+    await expect(primary.getByRole("button", { name: "Play", exact: true })).toBeEnabled();
+    const afterOpen = await primary.evaluate(() => window.openChords!.project.list());
+    expect(afterOpen.type === "project.list" && afterOpen.projects).toEqual(
+      beforeOpen.type === "project.list" && beforeOpen.projects,
+    );
+    expect(pageErrors).toEqual([]);
   } finally {
     try {
       const log = await readFile(join(state, "logs", "youtube-import.log"), "utf8").catch(

@@ -1,5 +1,6 @@
 import { Dialog } from "@base-ui/react/dialog";
 import type { OpenChordsDesktopApi, RecoveryResult } from "@open-chords/contracts";
+import { RefreshCw, History, X } from "lucide-react";
 import { useRef, useState } from "react";
 
 export function ProjectRecovery({
@@ -11,6 +12,7 @@ export function ProjectRecovery({
 }) {
   const [open, setOpen] = useState(false);
   const [result, setResult] = useState<RecoveryResult | null>(null);
+  const [names, setNames] = useState(new Map<string, string>());
   const [selected, setSelected] = useState("");
   const [confirmed, setConfirmed] = useState(false);
   const [pending, setPending] = useState(false);
@@ -54,26 +56,50 @@ export function ProjectRecovery({
       open={open}
       onOpenChange={(value) => {
         setOpen(value);
-        if (value) void perform({ type: "list" });
-        else {
+        if (value) {
+          void perform({ type: "list" });
+          void api.project
+            .list()
+            .then((response) => {
+              if (response.type === "project.list")
+                setNames(
+                  new Map(
+                    response.projects.map((item) => [item.projectId, item.title ?? item.projectId]),
+                  ),
+                );
+              return response;
+            })
+            .catch(() => {
+              /* Recovery remains available for a damaged library. */
+            });
+        } else {
           ++generation.current;
           setPending(false);
         }
       }}
     >
-      <Dialog.Trigger>Project recovery</Dialog.Trigger>
+      <Dialog.Trigger>
+        <History size={16} aria-hidden="true" />
+        Project recovery
+      </Dialog.Trigger>
       <Dialog.Portal>
         <Dialog.Backdrop className="model-packs-backdrop" />
         <Dialog.Popup className="model-packs">
           <header>
-            <Dialog.Title>Project recovery</Dialog.Title>
-            <Dialog.Close disabled={pending}>Close</Dialog.Close>
+            <Dialog.Title>
+              <History size={22} aria-hidden="true" />
+              Project recovery
+            </Dialog.Title>
+            <Dialog.Close aria-label="Close" disabled={pending}>
+              <X size={18} />
+            </Dialog.Close>
           </header>
           <p>
-            Inspect preserved revisions and recovery reports. Restoring a backup publishes a new
-            compatible revision; it never downgrades or overwrites history.
+            Choose a song to inspect its backups. Restoring creates a new version and keeps the
+            original history.
           </p>
           <button type="button" disabled={pending} onClick={() => void perform({ type: "list" })}>
+            <RefreshCw size={16} aria-hidden="true" />
             Refresh Projects
           </button>
           <output aria-live="polite">{message}</output>
@@ -89,13 +115,13 @@ export function ProjectRecovery({
                   disabled={pending}
                   onClick={() => void perform({ type: "inspect", projectId: project.projectId })}
                 >
-                  Inspect {project.projectId}
+                  Inspect {names.get(project.projectId) ?? project.projectId}
                 </button>{" "}
                 {project.status === "damaged"
                   ? "Damaged"
                   : project.compatibility === "read_only"
                     ? "Read-only"
-                    : "Writable"}
+                    : "Can restore"}
                 {project.recoveredHead && " · Recovered Head"}
               </li>
             ))}

@@ -95,7 +95,13 @@ it("distinguishes human and automatic subtitle tracks and keeps signed URLs out 
             `var ytInitialPlayerResponse = ${JSON.stringify({ captions: { playerCaptionsTracklistRenderer: { captionTracks: tracks } } })};`,
           )
         : Response.json({
-            events: [{ tStartMs: 100, dDurationMs: 200, segs: [{ utf8: "Hello" }] }],
+            events: [
+              {
+                tStartMs: 100,
+                dDurationMs: 200,
+                segs: [{ utf8: "Hello " }, { utf8: "again", tOffsetMs: 110 }],
+              },
+            ],
           });
     },
   });
@@ -114,7 +120,9 @@ it("distinguishes human and automatic subtitle tracks and keeps signed URLs out 
     provider: "youtube_automatic",
     reference: "youtube:abcdefghijk:en",
   });
-  expect(selected.input.text).toContain("00:00:00.100 --> 00:00:00.300\nHello");
+  expect(selected.input.text).toContain(
+    "00:00:00.100 --> 00:00:00.300\n<00:00:00.100>Hello <00:00:00.210>again",
+  );
   expect(JSON.stringify(selected)).not.toContain("secret");
 });
 

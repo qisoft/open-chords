@@ -21,6 +21,7 @@ import {
   installedSaveDriverDiagnostic,
   installedSaveDriverTiming,
 } from "../support/installed-save-diagnostics.ts";
+import { packageVersion } from "./release-manifest-file.ts";
 
 test.skip(process.platform !== "win32", "Windows native Save dialog");
 
@@ -70,7 +71,7 @@ for (const format of ["json", "lrc", "chordpro", "pdf", "archive"] as const) {
           "zip",
           process.platform,
           process.arch,
-          `Open Chords-${process.platform}-${process.arch}-0.0.0.zip`,
+          `Open Chords-${process.platform}-${process.arch}-${packageVersion()}.zip`,
         ),
         { dir: join(root, "installed") },
       );
