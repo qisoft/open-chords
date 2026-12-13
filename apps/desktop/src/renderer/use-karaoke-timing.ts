@@ -3,7 +3,7 @@ import type {
   OpenChordsDesktopApi,
   ProjectSnapshotResponse,
 } from "@open-chords/contracts";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, useRef } from "react";
 
 import { useFusionReady } from "./fusion-context.ts";
 import type { WorkspaceContent } from "./workspace-content.ts";
@@ -72,6 +72,7 @@ export function useKaraokeTiming(
   const eligible = content.lines.some((line) => line.previewEligible);
   const key = JSON.stringify([projectId, lyricsDocumentId, alignmentId]);
   const [result, setResult] = useState<{ key: string; timing: KaraokeTiming }>();
+  const retryKey = useRef<string | null>(null);
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     if (!enabled || !eligible || !lyricsDocumentId || !alignmentId) return undefined;
@@ -88,9 +89,10 @@ export function useKaraokeTiming(
         });
         if (!active) return;
         if (response.type === "desktop.error" && response.code === "busy") {
-          timer = setTimeout(() => void poll(false), 1500);
+          timer = setTimeout(() => void poll(retry), 1500);
           return;
         }
+        if (retry && retryKey.current === key) retryKey.current = null;
         const timing = response.type === "alignment.result" ? response.karaoke : undefined;
         setResult({ key, timing: timing ?? { state: "unavailable" } });
         if (timing && !["failed", "unavailable", "ready"].includes(timing.state))
@@ -99,7 +101,8 @@ export function useKaraokeTiming(
         if (active) setResult({ key, timing: { state: "failed" } });
       }
     };
-    void poll(attempt > 0 || ready);
+    if (retryKey.current !== key) retryKey.current = null;
+    void poll(retryKey.current === key);
     return () => {
       active = false;
       clearTimeout(timer);
@@ -111,5 +114,12 @@ export function useKaraokeTiming(
       timing?.state === "ready" ? withCorrectedWords(content, timing.times, sampleRate) : content,
     [content, timing, sampleRate],
   );
-  return { playback, state: timing?.state, retry: () => setAttempt((n) => n + 1) };
+  return {
+    playback,
+    state: timing?.state,
+    retry: () => {
+      retryKey.current = key;
+      setAttempt((n) => n + 1);
+    },
+  };
 }

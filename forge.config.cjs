@@ -85,6 +85,7 @@ module.exports = {
         undefined,
         join(__dirname, "dist", "alignment-runtime", "open-chords-alignment"),
         join(__dirname, "dist", "acquisition-runtime", "open-chords-acquisition"),
+        join(__dirname, "dist", "fusion-runtime", "open-chords-fusion"),
       );
     },
     packageAfterPrune: async (_forgeConfig, buildPath, _electronVersion, platform) => {

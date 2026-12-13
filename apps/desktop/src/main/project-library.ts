@@ -696,6 +696,7 @@ export class ProjectLibrary {
   }
 
   async getSnapshot(projectId: string): Promise<{
+    compatibility?: "read_only" | "writable";
     eventSequence: number;
     project: ProjectContract;
     projectRevisionId: string;
@@ -705,6 +706,7 @@ export class ProjectLibrary {
     if (entry.status === "damaged" || entry.revision === undefined)
       throw new ProjectLibraryDamagedError(projectId);
     return {
+      ...(entry.compatibility === "read_only" ? { compatibility: entry.compatibility } : {}),
       eventSequence: entry.revision.pointer.sequence,
       project: structuredClone(entry.revision.payload.envelope.payload),
       projectRevisionId: entry.revision.revision.projectRevisionId,
@@ -1104,7 +1106,6 @@ export class ProjectLibrary {
   }
 
   async publishAnalysisRevision(input: {
-    activateUnedited?: boolean;
     attemptId: string;
     canonicalAudioFingerprint: string;
     expectedProjectRevisionId: string;
@@ -1175,18 +1176,66 @@ export class ProjectLibrary {
         hash: expectedManifestHash,
         manifest: input.manifest,
       });
+      if (!project.activeView) {
+        const editLayerId = "edit_" + randomUUID().replaceAll("-", "");
+        project.editLayers.push({
+          analysisRevisionId: candidate.id,
+          id: editLayerId,
+          transactions: [],
+        });
+        project.activeView = {
+          analysisRevisionId: candidate.id,
+          editHistoryPosition: 0,
+          editLayerId,
+          presentation: {
+            beginnerView: false,
+            enharmonicPreference: "contextual",
+            transposeSemitones: 0,
+          },
+        };
+      }
+      const payload = buildStoredPayload({
+        envelope: {
+          ...entry.revision.payload.envelope,
+          payload: parseProjectContract(
+            reconcilePracticeState(entry.revision.payload.envelope.payload, project),
+          ),
+        },
+        records,
+      });
+      const next = await this.#commitPayload(
+        input.projectId,
+        payload,
+        entry.revision.revision.projectRevisionId,
+        entry.revision.pointer.sequence + 1,
+        "analysis_publication",
+      );
+      return { projectRevisionId: next.revision.projectRevisionId };
+    });
+  }
+
+  async activateSongRevision(
+    projectId: string,
+    expectedProjectRevisionId: string,
+    revisionId: string,
+  ) {
+    return this.#serializeMutation(async () => {
+      const entry = this.#requireWritableEntry(projectId, expectedProjectRevisionId);
+      const project = structuredClone(entry.revision.payload.envelope.payload);
+      const candidate = project.analysisRevisions.find((item) => item.id === revisionId);
+      if (!candidate) throw new Error("Missing analysis revision");
+      if (project.activeView?.analysisRevisionId === revisionId) return;
       const active = project.activeView;
       const alignment = project.lyricsAlignments.find(
         (item) => item.id === active?.lyricsAlignmentId,
       );
       if (
-        input.activateUnedited &&
         active &&
         (project.editLayers.find((layer) => layer.id === active.editLayerId)?.transactions.length ||
           alignment?.provenance?.recipe)
       )
-        return { stale: true };
-      if (!active || input.activateUnedited) {
+        throw new Error("Cannot replace edited analysis");
+      {
         const editLayerId = `edit_${randomUUID().replaceAll("-", "")}`;
         project.editLayers.push({
           analysisRevisionId: candidate.id,
@@ -1225,16 +1274,15 @@ export class ProjectLibrary {
             reconcilePracticeState(entry.revision.payload.envelope.payload, project),
           ),
         },
-        records,
+        records: entry.revision.payload.records,
       });
-      const next = await this.#commitPayload(
-        input.projectId,
+      await this.#commitPayload(
+        projectId,
         payload,
-        entry.revision.revision.projectRevisionId,
+        expectedProjectRevisionId,
         entry.revision.pointer.sequence + 1,
         "analysis_publication",
       );
-      return { projectRevisionId: next.revision.projectRevisionId };
     });
   }
 

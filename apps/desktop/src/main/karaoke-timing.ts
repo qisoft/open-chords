@@ -1,9 +1,6 @@
-import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { cp, copyFile, mkdir, mkdtemp, realpath, rename, rm, writeFile } from "node:fs/promises";
-import { homedir, tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import { createInterface } from "node:readline";
+import { mkdir, rename, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 
 import { KaraokeTimingSchema, type KaraokeTiming } from "@open-chords/contracts";
 import {
@@ -15,11 +12,21 @@ import {
 } from "@open-chords/domain";
 import { z } from "zod";
 
+import { cleanupAlignment, prepareAlignmentWorkspace } from "./alignment-worker.ts";
 import { readBoundedFile } from "./bounded-file.ts";
 import { withCpuWork } from "./cpu-work.ts";
+import type { FusionStore } from "./fusion-store.ts";
 import type { LocalMediaService } from "./local-media.ts";
-import { preparePackagedWorkspace } from "./packaged-sidecar-proof-workspace.ts";
 import { verifyContainmentRuntime } from "./sidecar-containment-integrity.ts";
+import { createNativeContainmentLauncher } from "./sidecar-containment-launcher.ts";
+import { createExecutableNativeContainmentBroker } from "./sidecar-native-broker.ts";
+import {
+  createPromiseSidecarClient,
+  parseSidecarSessionRequest,
+  SidecarSessionError,
+  type SidecarSessionResult,
+  type SidecarClient,
+} from "./sidecar-session.ts";
 
 const digest = (bytes: string | Buffer) => createHash("sha256").update(bytes).digest("hex");
 const lane = z.array(z.array(z.number().nonnegative().nullable()).max(16000)).max(1000);
@@ -27,17 +34,6 @@ const evidence = z.strictObject({ w: lane, k: lane, vw: lane, vk: lane });
 type Evidence = z.infer<typeof evidence>;
 type Stage = Exclude<KaraokeTiming["state"], "ready">;
 const version = "karaoke-v1";
-const legacy = join(homedir(), ".local/share/open-chords", version);
-const script = join(legacy, "align.py");
-const expected = "15ed764bcb12cc3549b3f81e5615790fb3f63a54e053d08ff11e4461731b0476";
-const profile = `(version 1)
-(allow default)
-(deny network*)
-(deny file-read* file-write* (subpath (param "HOME_DIR")))
-(deny file-write*)
-(allow file-read* (subpath (param "ROOT")) (subpath (param "PYTHON")) (subpath (param "WORK")))
-(allow file-write* (subpath (param "WORK")) (literal "/dev/null"))`;
-
 export function karaokeInput(project: ProjectContract, fingerprint: string, offset: number) {
   const active = project.activeView;
   const doc = project.lyricsDocuments.find((d) => d.id === active?.lyricsDocumentId);
@@ -143,136 +139,115 @@ export async function saveTiming(directory: string, input: Input, times: number[
 
 type Containment = { root: string; hash: string };
 async function runEngine(
-  root: string,
-  containment: Containment | undefined,
-  work: string,
+  stateRoot: string,
+  media: Pick<LocalMediaService, "stageAnalysisInput">,
+  input: Input,
+  projectId: string,
+  fusion: FusionStore,
+  containment: Containment,
   signal: AbortSignal,
-  progress: (stage: Stage) => void,
+  onProgress: (stage: Stage) => void,
 ) {
-  if (process.platform === "win32") {
-    if (!containment) throw Error("Missing AppContainer launcher");
-    const { helperPath } = verifyContainmentRuntime(containment.root, containment.hash, "win32");
-    const empty = join(work, "empty");
-    await mkdir(empty);
-    const prepared = preparePackagedWorkspace("win32", helperPath, empty);
+  const platform = process.platform;
+  if (platform !== "darwin" && platform !== "win32") throw Error("Unsupported platform");
+  const verified = verifyContainmentRuntime(
+    containment.root,
+    containment.hash,
+    platform,
+    platform === "darwin"
+      ? join(containment.root, "../../MacOS/open-chords-containment-bridge")
+      : undefined,
+  );
+  const { prepared, marker, journal } = await prepareAlignmentWorkspace(
+    stateRoot,
+    platform,
+    verified.helperPath,
+    platform === "darwin" ? fusion.embeddedRuntime : null,
+  );
+  let client: SidecarClient | undefined;
+  let reaped = true;
+  try {
+    const { workspace, runtimeRoot, windowsProfile } = prepared;
+    signal.throwIfAborted();
+    const audio = await media.stageAnalysisInput({
+      projectId,
+      destinationPath: join(workspace, "audio.wav"),
+    });
+    if (audio.durationSamples !== input.duration || audio.sampleRate !== input.rate)
+      throw new Error("Audio changed");
+    const request = JSON.stringify({
+      language: input.language,
+      rows: input.lines.map((l) => l.words),
+    });
+    if (Buffer.byteLength(request) > 1024 * 1024) throw Error("Oversized karaoke request");
+    await writeFile(join(workspace, "request.json"), request, { flag: "wx", mode: 0o600 });
+    const lease = fusion.acquire();
+    if (!lease) throw Error("Model pack unavailable");
     try {
-      const { runtimeRoot, workspace, windowsProfile } = prepared;
-      await cp(root, runtimeRoot, {
-        recursive: true,
-        filter: () => {
-          signal.throwIfAborted();
-          return true;
-        },
-      });
-      for (const file of ["audio.wav", "request.json"])
-        await copyFile(join(work, file), join(workspace, file));
+      await lease.stageInputs(runtimeRoot, workspace, signal);
       signal.throwIfAborted();
-      await new Promise<void>((resolve, reject) => {
-        const child = spawn(
-          helperPath,
-          [
-            "--profile=" + windowsProfile,
-            "--workspace=" + workspace,
-            "--runtime-root=" + runtimeRoot,
-            "--",
-            join(runtimeRoot, "py", "python.exe"),
-          ],
-          {
-            cwd: workspace,
-            env: {},
-            windowsHide: true,
-            stdio: ["pipe", "pipe", "pipe", "pipe"],
-            timeout: 1200000,
-            killSignal: "SIGKILL",
-          },
-        );
-        child.stderr.resume();
-        child.stdio[3]?.on("data", () => undefined);
-        const stop = () => child.kill("SIGKILL");
-        signal.addEventListener("abort", stop, { once: true });
-        createInterface({ input: child.stdout }).on("line", (line) => {
-          if (line === "stage:voice") progress("voice");
-          if (line === "stage:music") progress("music");
-          if (line === "stage:echora") progress("echora");
-        });
-        child.once("error", reject);
-        child.once("close", (code) => {
-          signal.removeEventListener("abort", stop);
-          if (code === 0) resolve();
-          else reject(Error("Karaoke engine stopped"));
-        });
-      });
-      for (const file of ["prior.bin", "result.json"])
-        await copyFile(join(workspace, file), join(work, file));
+      client = createPromiseSidecarClient(
+        createNativeContainmentLauncher(
+          createExecutableNativeContainmentBroker({
+            containment: verified,
+            platform,
+            runtimeRoot,
+            workspace,
+            ...(windowsProfile ? { windowsProfile } : {}),
+            executablePath: join(
+              runtimeRoot,
+              platform === "win32" ? "py/python.exe" : "py/bin/python3.12",
+            ),
+            args: platform === "win32" ? [] : ["-IBu", join(runtimeRoot, "entry.py")],
+          }),
+          platform,
+        ),
+      );
+      const result = await client.runSession(
+        parseSidecarSessionRequest({
+          jobId: "karaoke_" + input.key,
+          manifestHash: fusion.build.sha,
+          nonce: randomUUID(),
+          requestId: randomUUID(),
+          timeoutMs: 1200000,
+          signal,
+          onProgress,
+        }),
+      );
+      signal.throwIfAborted();
+      return await readEngineResult(workspace, input, signal, result.artifact);
     } finally {
-      prepared.cleanup();
+      lease.release();
     }
-    return;
+  } catch (error) {
+    if (error instanceof SidecarSessionError && error.code === "cleanup_failure") reaped = false;
+    throw error;
+  } finally {
+    await cleanupAlignment(client, prepared, marker, journal, reaped);
   }
-  const python = join(root, root === legacy ? "v/bin/python" : "py/bin/python3.12");
-  const pythonRoot = dirname(dirname(await realpath(python)));
-  signal.throwIfAborted();
-  await new Promise<void>((resolve, reject) => {
-    const child = spawn(
-      "/usr/bin/sandbox-exec",
-      [
-        "-D",
-        "HOME_DIR=" + homedir(),
-        "-D",
-        "ROOT=" + root,
-        "-D",
-        "PYTHON=" + pythonRoot,
-        "-D",
-        "WORK=" + work,
-        "-p",
-        profile,
-        python,
-        "-IBu",
-        join(root, "align.py"),
-      ],
-      {
-        cwd: work,
-        env: {
-          HOME: work,
-          TMPDIR: work,
-          PATH: "/usr/bin:/bin",
-          LANG: "en_US.UTF-8",
-          OMP_NUM_THREADS: "4",
-          OPENBLAS_NUM_THREADS: "2",
-        },
-        stdio: ["ignore", "pipe", "ignore"],
-        timeout: 1200000,
-        killSignal: "SIGKILL",
-      },
-    );
-    const stop = () => child.kill("SIGKILL");
-    signal.addEventListener("abort", stop, { once: true });
-    createInterface({ input: child.stdout }).on("line", (line) => {
-      if (line === "stage:voice") progress("voice");
-      if (line === "stage:music") progress("music");
-      if (line === "stage:echora") progress("echora");
-    });
-    child.once("error", reject);
-    child.once("close", (code) => {
-      signal.removeEventListener("abort", stop);
-      if (code === 0) resolve();
-      else reject(new Error("Karaoke engine stopped"));
-    });
-  });
 }
 
-export async function readEngineResult(work: string, input: Input, signal: AbortSignal) {
-  const output = JSON.parse(
-    (await readBoundedFile(join(work, "result.json"), 2_000_000)).toString(),
-  );
-  const buffer = await readBoundedFile(
-    join(work, "prior.bin"),
-    Math.ceil((input.duration / input.rate) * 12000) * 4 + 4,
-  );
-  const attacks = await detectAttacks(
-    new Float32Array(buffer.buffer, buffer.byteOffset, buffer.length / 4),
-    signal,
-  );
+export async function readEngineResult(
+  work: string,
+  input: Input,
+  signal: AbortSignal,
+  artifact: SidecarSessionResult["artifact"],
+) {
+  if (artifact.path !== "alignment-result.json" || artifact.byteSize > 2 * 1024 * 1024)
+    throw Error("Invalid karaoke artifact");
+  const output = await readBoundedFile(join(work, artifact.path), artifact.byteSize);
+  if (output.length !== artifact.byteSize || digest(output) !== artifact.sha256)
+    throw Error("Invalid karaoke output");
+  const { prior: priorHash, ...raw } = evidence
+    .extend({ prior: z.string().regex(/^[a-f0-9]{64}$/) })
+    .parse(JSON.parse(output.toString("utf8")));
+  const length = Math.ceil((input.duration * 12000) / input.rate) * 4;
+  const buffer = await readBoundedFile(join(work, "prior.bin"), length);
+  if (buffer.length !== length || digest(buffer) !== priorHash)
+    throw Error("Invalid karaoke prior");
+  const samples = new Float32Array(buffer.buffer, buffer.byteOffset, buffer.length / 4);
+  if (!samples.every(Number.isFinite)) throw Error("Invalid karaoke samples");
+  const attacks = await detectAttacks(samples, signal);
   const prior = input.lines.map((line) => {
     const tokens = line.words.map(() => ({
       startSample: null as number | null,
@@ -288,22 +263,24 @@ export async function readEngineResult(work: string, input: Input, signal: Abort
       token.startSample === null ? NaN : token.startSample / input.rate,
     );
   });
-  return correctTiming(input, output, prior);
+  return correctTiming(input, raw, prior);
 }
 
 export function createKaraokeTiming(
   stateRoot: string,
   media: Pick<LocalMediaService, "stageAnalysisInput">,
-  fusion?: import("./fusion-store.ts").FusionStore,
+  fusion?: FusionStore,
   containment?: Containment,
 ) {
   const directory = join(stateRoot, "karaoke-timing");
+  let generation = 0;
   const jobs = new Map<
     string,
     { stage: Stage; controller: AbortController; task: Promise<void> }
   >();
   return {
     async load(input: Input, projectId: string, retry: boolean): Promise<KaraokeTiming> {
+      const requested = generation;
       const running = jobs.get(input.key);
       if (running && !(retry && running.stage === "failed")) return { state: running.stage };
       try {
@@ -317,10 +294,11 @@ export function createKaraokeTiming(
         /* A stale or incomplete cache is never displayed. */
       }
       if (
-        fusion
-          ? fusion.info.state !== "ready"
-          : process.platform !== "darwin" ||
-            digest(await readBoundedFile(script, 64000).catch(() => Buffer.alloc(0))) !== expected
+        requested !== generation ||
+        !containment ||
+        !fusion ||
+        fusion.info.state !== "ready" ||
+        (process.platform !== "darwin" && process.platform !== "win32")
       )
         return { state: "unavailable" };
       const existing = jobs.get(input.key);
@@ -329,40 +307,20 @@ export function createKaraokeTiming(
       const job = { stage: "queued" as Stage, controller, task: Promise.resolve() };
       jobs.set(input.key, job);
       job.task = withCpuWork(controller.signal, async () => {
-        const work = await realpath(await mkdtemp(join(tmpdir(), "oc-vocals-")));
-        try {
-          const audio = await media.stageAnalysisInput({
-            projectId,
-            destinationPath: join(work, "audio.wav"),
-          });
-          if (audio.durationSamples !== input.duration || audio.sampleRate !== input.rate)
-            throw new Error("Audio changed");
-          await writeFile(
-            join(work, "request.json"),
-            JSON.stringify({ language: input.language, rows: input.lines.map((l) => l.words) }),
-            { mode: 0o600 },
-          );
-          const lease = fusion?.acquire();
-          if (fusion && !lease) throw Error("Model pack unavailable");
-          try {
-            await runEngine(
-              lease?.root ?? legacy,
-              containment,
-              work,
-              controller.signal,
-              (stage) => {
-                job.stage = stage;
-              },
-            );
-          } finally {
-            lease?.release();
-          }
-          const times = await readEngineResult(work, input, controller.signal);
-          controller.signal.throwIfAborted();
-          await saveTiming(directory, input, times);
-        } finally {
-          await rm(work, { recursive: true, force: true });
-        }
+        const times = await runEngine(
+          stateRoot,
+          media,
+          input,
+          projectId,
+          fusion,
+          containment,
+          controller.signal,
+          (stage) => {
+            job.stage = stage;
+          },
+        );
+        controller.signal.throwIfAborted();
+        await saveTiming(directory, input, times);
       }).then(
         () => {
           jobs.delete(input.key);
@@ -376,6 +334,7 @@ export function createKaraokeTiming(
       return { state: job.stage };
     },
     async interrupt() {
+      generation++;
       for (const job of jobs.values()) job.controller.abort();
       await Promise.all([...jobs.values()].map((job) => job.task));
     },

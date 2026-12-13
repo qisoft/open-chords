@@ -70,6 +70,12 @@ export function PlayerShortcuts({
       )
         return;
       if (
+        target instanceof HTMLInputElement &&
+        target.type === "range" &&
+        event.code.startsWith("Arrow")
+      )
+        return;
+      if (
         target instanceof HTMLSelectElement &&
         event.code !== "Space" &&
         !event.shiftKey &&

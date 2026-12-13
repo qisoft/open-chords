@@ -167,3 +167,17 @@ test("a nested symbolic link is refused without touching its target", async () =
   await expect(inspectDataCleanup(state)).rejects.toThrow("symbolic links");
   expect(await readFile(join(root, "export.pdf"), "utf8")).toBe("preserve export");
 });
+
+test("removes complete and partial Fusion models separately from karaoke timing", async () => {
+  const { state } = await fixture();
+  for (const name of ["fusion-pack/active", "fusion-pack/staging", "karaoke-timing"]) {
+    await mkdir(join(state, name), { recursive: true });
+    await writeFile(join(state, name, "fixture"), name);
+  }
+  await performDataCleanup(state, (await inspectDataCleanup(state)).id, ["models"]);
+  await expect(readdir(join(state, "fusion-pack"))).rejects.toMatchObject({ code: "ENOENT" });
+  expect(await readdir(join(state, "karaoke-timing"))).toEqual(["fixture"]);
+  await performDataCleanup(state, (await inspectDataCleanup(state)).id, ["application_state"]);
+  await expect(readdir(join(state, "karaoke-timing"))).rejects.toMatchObject({ code: "ENOENT" });
+  expect(await readFile(join(state, "user-recording.wav"), "utf8")).toBe("preserve unknown data");
+});

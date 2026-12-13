@@ -19,6 +19,7 @@ import { acquisitionProofFailureChain } from "./acquisition-proof-diagnostics.ts
 import { ACQUISITION_PROOF_MEDIA, oversizedDurationFixture } from "./acquisition-proof-fixture.ts";
 import { openContainedAcquisitionAttempt } from "./acquisition-runtime.ts";
 import { EXPECTED_CONTAINMENT_MANIFEST_SHA256 } from "./containment-build-metadata.ts";
+import { LocalMediaService } from "./local-media.ts";
 import { LyricsDiscovery } from "./lyrics-discovery.ts";
 import { openNetworkMode } from "./network-mode.ts";
 import { proveInitializationCleanupRecovery } from "./packaged-acquisition-fault-proof.ts";
@@ -413,6 +414,7 @@ async function runAcquisitionProof(reportStage: (stage: AcquisitionProofStage) =
       if (url.hostname !== "lrclib.net") return new Response("", { status: 404 });
       return Response.json(url.pathname === "/api/search" ? [record] : record);
     });
+    const songMedia = new LocalMediaService({ library, pickFile: async () => null });
     try {
       const song = await openYouTubeSong(
         {
@@ -420,17 +422,36 @@ async function runAcquisitionProof(reportStage: (stage: AcquisitionProofStage) =
           library,
           acquisition: songJobs,
           runtime: jobOptions.validation!,
-          lyrics,
+          media: songMedia,
+          saveOffline: false,
+          signal: new AbortController().signal,
           metadata,
         },
         "https://youtu.be/aqz-KE-bpKQ",
       );
-      const project = song.projectId ? await library.getSnapshot(song.projectId) : null;
+      if (!song.projectId) throw new Error("Missing recording");
+      const original = await library.getSnapshot(song.projectId);
+      if (!original || original.project.lyricsDocuments.length)
+        throw new Error("Unexpected song lyrics");
+      const matches = await lyrics.search(
+        { provider: "lrclib", query: "Fixture song" },
+        "proof",
+        song.projectId,
+      );
+      if (matches.length !== 1) throw new Error("Missing fixture lyrics");
+      const selected = await lyrics.select(matches[0]!.id, "proof", song.projectId);
+      await library.addLyrics({
+        projectId: song.projectId,
+        expectedProjectRevisionId: original.projectRevisionId,
+        ...selected,
+      });
+      const project = await library.getSnapshot(song.projectId);
       editorSongReady =
         !!project?.project.activeView?.analysisRevisionId &&
         project.project.lyricsDocuments.some((d) => d.text === "Fixture line");
       if (!editorSongReady) throw new Error("song_project_missing_analysis_or_lyrics");
     } finally {
+      await songMedia.dispose();
       metadata.close();
       lyrics.cancel();
     }

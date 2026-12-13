@@ -13,6 +13,7 @@ function installStagedMacOSContainment(
   signService = signMacOSService,
   alignmentRuntimeSource,
   acquisitionRuntimeSource,
+  fusionRuntimeSource,
 ) {
   if (platform !== "darwin") return;
   const contents = resolve(buildPath, "..", "..");
@@ -37,9 +38,15 @@ function installStagedMacOSContainment(
   if (acquisitionRuntimeSource) {
     cpSync(
       acquisitionRuntimeSource,
+      fusionRuntimeSource,
       join(service, "Contents", "Resources", "open-chords-acquisition"),
       { recursive: true },
     );
+  }
+  if (fusionRuntimeSource) {
+    cpSync(fusionRuntimeSource, join(service, "Contents", "Resources", "open-chords-fusion"), {
+      recursive: true,
+    });
   }
   signService(service, serviceEntitlements);
   cpSync(

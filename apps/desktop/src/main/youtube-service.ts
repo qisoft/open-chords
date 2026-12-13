@@ -7,6 +7,7 @@ import {
 
 import type { AcquisitionJobs } from "./acquisition-jobs.ts";
 import type { NetworkMode } from "./network-mode.ts";
+import type { OfflineMediaCache } from "./offline-media-cache.ts";
 import type { ProjectLibrary } from "./project-library.ts";
 import { canonicalYouTubeSource, type YouTubeMetadata } from "./youtube-source.ts";
 
@@ -22,14 +23,18 @@ export type YouTubePlayer = {
 type YouTubeServiceOptions = {
   library: ProjectLibrary;
   acquisition?: AcquisitionJobs;
+  offlineCache?: OfflineMediaCache;
   network: NetworkMode;
   metadata: YouTubeMetadata;
   player?: YouTubePlayer;
-  analyzeSong?: (id: string) => Promise<boolean>;
+  analyzeSong?: (id: string, signal: AbortSignal) => Promise<boolean>;
   openSong?: (
     url: string,
     onStage: (stage: "project" | "chords" | "lyrics") => void,
-  ) => Promise<{ projectId?: string; songMessage?: string }>;
+    signal: AbortSignal,
+    saveOffline: boolean,
+    confirmChangedAudio?: string,
+  ) => Promise<{ projectId?: string; songMessage?: string; changedAudio?: string }>;
   openImportLog?: () => Promise<void>;
   openExternal?: (url: string) => Promise<void>;
 };
@@ -37,6 +42,16 @@ export class YouTubeService {
   readonly #options: YouTubeServiceOptions;
   readonly #unsubscribe: () => void;
   #busy = false;
+  #suspended = false;
+  #closed = false;
+  #song: { controller: AbortController; done: Promise<void> } | undefined;
+  async setSuspended(value: boolean) {
+    this.#suspended = value;
+    if (value) {
+      this.#song?.controller.abort();
+      await this.#song?.done;
+    }
+  }
   #stage: "audio" | "project" | "chords" | "lyrics" | undefined;
   #epoch = 0;
   #controller: AbortController | null = null;
@@ -48,6 +63,7 @@ export class YouTubeService {
     });
   }
   cancel() {
+    this.#song?.controller.abort();
     this.#cancelMetadata();
     this.#options.player?.close();
   }
@@ -56,8 +72,10 @@ export class YouTubeService {
     this.#epoch++;
     this.#options.metadata.cancel();
   }
-  close() {
+  async close() {
+    this.#closed = true;
     this.cancel();
+    await this.#song?.done;
     this.#options.metadata.close();
     this.#unsubscribe();
   }
@@ -67,8 +85,11 @@ export class YouTubeService {
     const { network, metadata, library, player } = this.#options;
     const control = [
       "status",
+      "inspect_cache",
+      "remove_cached_audio",
       "open_import_log",
       "cancel",
+      "cancel_song",
       "set_offline",
       "close_player",
       "acquire",
@@ -76,17 +97,47 @@ export class YouTubeService {
       "clear_acquisition_history",
     ].includes(action.type);
     if (!control && this.#busy) throw new Error("YouTube operation is busy");
+    if (this.#closed || (!control && this.#suspended)) throw new Error("Song service unavailable");
+    if (action.type === "cancel_song") this.#song?.controller.abort();
+    const songController = new AbortController();
+    const completion = Promise.withResolvers<void>();
+    if (action.type === "open_song" || action.type === "analyze_song")
+      this.#song = { controller: songController, done: completion.promise };
     if (!control) this.#busy = true;
     try {
       let attemptedImport = false;
-      let song: { projectId?: string; songMessage?: string } | undefined;
+      let offlineMedia;
+      if (action.type === "inspect_cache" || action.type === "remove_cached_audio") {
+        const cache = this.#options.offlineCache;
+        if (!cache) throw new Error("Offline Media Cache is unavailable");
+        if (action.type === "remove_cached_audio") await cache.remove(action.id);
+        const entries = await cache.list();
+        const offset = action.type === "inspect_cache" ? action.offset : 0;
+        offlineMedia = {
+          capacityBytes: cache.capacityBytes,
+          reserveBytes: cache.reserveBytes,
+          usedBytes: entries.reduce((bytes, item) => bytes + item.byteSize, 0),
+          total: entries.length,
+          offset,
+          entries: entries
+            .slice(offset, offset + 100)
+            .map(({ id, byteSize, range, createdAt }) => ({
+              id,
+              sourceId: range.sourceId,
+              bytes: byteSize,
+              createdAt,
+            })),
+        };
+      }
+      let song: { changedAudio?: string; projectId?: string; songMessage?: string } | undefined;
       if (action.type === "open_import_log") {
         if (!this.#options.openImportLog) throw new Error("Import log unavailable");
         await this.#options.openImportLog();
       }
       if (action.type === "analyze_song") {
         this.#stage = "chords";
-        const ok = await this.#options.analyzeSong?.(action.projectId);
+        const ok = await this.#options.analyzeSong?.(action.projectId, songController.signal);
+        songController.signal.throwIfAborted();
         song = {
           projectId: action.projectId,
           ...(!ok
@@ -108,9 +159,16 @@ export class YouTubeService {
           if (!song) {
             attemptedImport = true;
             this.#stage = "audio";
-            song = await this.#options.openSong(action.url, (stage) => {
-              this.#stage = stage;
-            });
+            song = await this.#options.openSong(
+              action.url,
+              (stage) => {
+                this.#stage = stage;
+              },
+              songController.signal,
+              action.saveOffline ?? false,
+              action.confirmChangedAudio,
+            );
+            songController.signal.throwIfAborted();
           }
         }
       }
@@ -121,8 +179,10 @@ export class YouTubeService {
       }
       if (action.type === "cancel_acquisition")
         await this.#options.acquisition?.cancel(action.jobId);
-      if (action.type === "clear_acquisition_history")
-        await this.#options.acquisition?.clearHistory();
+      if (action.type === "clear_acquisition_history") {
+        if (!this.#options.acquisition) throw new Error("Acquisition history unavailable");
+        await this.#options.acquisition.clearHistory();
+      }
       if (action.type === "set_offline") await network.setOffline(action.offline);
       if (action.type === "cancel") this.cancel();
       if (action.type === "close_player") player?.close();
@@ -180,7 +240,11 @@ export class YouTubeService {
       return {
         ...(this.#stage && action.type === "status" ? { songStage: this.#stage } : {}),
         ...song,
-        ...(attemptedImport && !song?.projectId && this.#options.openImportLog
+        ...(offlineMedia ? { offlineMedia } : {}),
+        ...(attemptedImport &&
+        !song?.projectId &&
+        !song?.changedAudio &&
+        this.#options.openImportLog
           ? { importLogAvailable: true }
           : {}),
         offline: network.offline,
@@ -201,6 +265,8 @@ export class YouTubeService {
           ),
       };
     } finally {
+      completion.resolve();
+      if (this.#song?.controller === songController) this.#song = undefined;
       if (!control) {
         this.#busy = false;
         this.#stage = undefined;

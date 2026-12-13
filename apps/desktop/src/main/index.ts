@@ -54,11 +54,12 @@ import {
 } from "./renderer-security.ts";
 import { createDesktopWindow, hardenWebContents } from "./shell.ts";
 import { EXPECTED_SIDECAR_MANIFEST_SHA256 } from "./sidecar-build-metadata.ts";
+import { recognizeChords } from "./song-recognition.ts";
 import { presentDesktopWindow } from "./window-lifecycle.ts";
 import { createYouTubeImportLog } from "./youtube-import-log.ts";
 import { IsolatedYouTubePlayer, isYouTubePlayerSession } from "./youtube-player.ts";
 import { YouTubeService } from "./youtube-service.ts";
-import { openYouTubeSong, recognizeChords } from "./youtube-song.ts";
+import { openYouTubeSong } from "./youtube-song.ts";
 import { YouTubeMetadata } from "./youtube-source.ts";
 
 if (
@@ -218,7 +219,7 @@ if (
         dispose: async () => {
           updates?.cancel();
           projectExports?.cancel();
-          youtube?.close();
+          await youtube?.close();
           try {
             await Promise.all([acquisition?.close(), fusion?.close()]);
           } finally {
@@ -319,13 +320,14 @@ if (
           trace: importLog.trace,
           acquisition,
           library: projectLibrary,
-          lyrics: lyricsDiscovery,
           metadata,
           runtime: validationRuntime,
           stateRoot,
         };
+        const offlineCache = await openOfflineMediaCache({ stateRoot });
         youtube = new YouTubeService({
-          analyzeSong: async (id) => {
+          offlineCache,
+          analyzeSong: async (id, signal) => {
             const snapshot = await projectLibrary.getSnapshot(id);
             if (!snapshot) return false;
             const { activeView, editLayers, lyricsAlignments } = snapshot.project;
@@ -339,13 +341,51 @@ if (
             )
               return false;
             return recognizeChords(
-              { runtime: validationRuntime, library: projectLibrary, stateRoot },
+              { runtime: validationRuntime, library: projectLibrary, stateRoot, signal },
               id,
               localMedia,
-              true,
+              async (revisionId) => {
+                const current = await projectLibrary.getSnapshot(id);
+                if (!current || current.project.activeView?.analysisRevisionId === revisionId)
+                  return;
+                const describe = (key: string | undefined) => {
+                  const events =
+                    current.project.analysisRevisions.find((item) => item.id === key)?.timeline
+                      .chordEvents ?? [];
+                  return (
+                    events.length +
+                    " chord events. First changes at " +
+                    events
+                      .slice(1, 5)
+                      .map((e) => (e.startSample / current.project.sampleRate).toFixed(1) + "s")
+                      .join(", ")
+                  );
+                };
+                signal.throwIfAborted();
+                const choice = await dialog.showMessageBox(getOrCreateWindow(), {
+                  message: "Use the new chord analysis?",
+                  detail:
+                    "Current · " +
+                    describe(current.project.activeView?.analysisRevisionId) +
+                    "\nNew · " +
+                    describe(revisionId) +
+                    "\nBoth versions are saved. Switching may require reviewing your practice loop.",
+                  buttons: ["Keep current", "Use new analysis"],
+                  defaultId: 0,
+                  cancelId: 0,
+                  signal,
+                });
+                signal.throwIfAborted();
+                if (choice.response === 1)
+                  await projectLibrary.activateSongRevision(
+                    id,
+                    current.projectRevisionId,
+                    revisionId,
+                  );
+              },
             ).catch(() => false);
           },
-          openSong: async (url, onStage) => {
+          openSong: async (url, onStage, signal, saveOffline, confirmChangedAudio) => {
             importLog.trace(
               `import_started platform=${process.platform} arch=${process.arch} policy=${EXPECTED_ACQUISITION_POLICY_SHA256}`,
             );
@@ -354,7 +394,17 @@ if (
               return { songMessage: "The audio importer is unavailable in this build." };
             }
             try {
-              return await openYouTubeSong({ ...songOptions, onStage }, url);
+              return await openYouTubeSong(
+                {
+                  ...songOptions,
+                  onStage,
+                  signal,
+                  media: localMedia,
+                  saveOffline,
+                  ...(confirmChangedAudio ? { confirmChangedAudio } : {}),
+                },
+                url,
+              );
             } catch (error) {
               importLog.trace(`import_error=${acquisitionProofFailureChain(error)}`);
               throw error;
@@ -405,6 +455,7 @@ if (
         const resources = app.isPackaged ? process.resourcesPath : join(app.getAppPath(), "dist");
         fusion = await FusionStore.open(stateRoot, network, join(resources, "fusion"));
         const localMedia = new LocalMediaService({
+          offlineCache,
           library: projectLibrary,
           pickFile: async () => {
             const result = await dialog.showOpenDialog(getOrCreateWindow(), {
@@ -433,7 +484,7 @@ if (
         });
         recordStartupStage("archive_cache");
         const archiveImports = new ProjectArchiveImports({
-          cache: await openOfflineMediaCache({ stateRoot }),
+          cache: offlineCache,
           library: projectLibrary,
           pickArchive: async () => {
             const result = await dialog.showOpenDialog(getOrCreateWindow(), {
@@ -502,9 +553,11 @@ if (
         }
         installRendererProtocol(join(__dirname, "../renderer"), localMedia);
         powerMonitor.on("suspend", () => {
+          void youtube?.setSuspended(true);
           void alignmentService?.setSuspended(true).catch(() => app.exit(1));
         });
         powerMonitor.on("resume", () => {
+          void youtube?.setSuspended(false);
           void alignmentService?.setSuspended(false).catch(() => app.exit(1));
         });
         projectLibrary.subscribe(({ projectId, projectRevisionId, sequence }) => {

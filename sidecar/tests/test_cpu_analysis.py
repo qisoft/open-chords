@@ -22,6 +22,19 @@ from sidecar.open_chords_analysis.cpu_analysis import (
 
 
 class CpuAnalysisTests(unittest.TestCase):
+    def test_sustained_altered_triads(self) -> None:
+        time = np.arange(3 * 48000) / 48000
+        for quality, intervals in (("diminished", [3, 6]), ("augmented", [4, 8]),
+                                   ("sus2", [2, 7]), ("diminished7", [3, 6, 9]),
+                                   ("half_diminished", [3, 6, 10])):
+            with self.subTest(quality=quality):
+                audio = sum(0.08 * np.sin(2 * np.pi * 440 * 2 ** ((48 + n - 69) / 12) * time)
+                            for n in [-12, 0, *intervals])
+                event = max(_harmony(audio), key=lambda e: e["endSample"] - e["startSample"])
+                self.assertEqual(event["value"]["root"], "C")
+                self.assertEqual(event["value"]["quality"], quality)
+
+
     def test_quieter_octave_pair_moves_under_a_loud_held_fifth(self) -> None:
         time = np.arange(3 * 48000) / 48000
 

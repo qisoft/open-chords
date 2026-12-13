@@ -601,13 +601,35 @@ export class AnalysisJobs {
               },
       });
       const existing = this.#state.jobs.find((job) => job.key === key);
-      if (existing !== undefined) return structuredClone(existing);
+      if (existing !== undefined) {
+        if (existing.state !== "succeeded") return structuredClone(existing);
+        const attempt = this.#state.attempts.find((a) => a.id === existing.attemptIds.at(-1));
+        const snapshot = await this.#authority.getSnapshot(input.projectId);
+        if (
+          snapshot?.project.analysisRevisions.some(
+            (revision) =>
+              revision.id === existing.publishedAnalysisRevisionId &&
+              revision.manifestHash === attempt?.candidateManifestHash,
+          )
+        )
+          return structuredClone(existing);
+      }
       const timestamp = this.#now().toISOString();
       const blockedDependencies = await this.#resolveBlockedDependencies({
         ...input,
         projectRange,
         sourceIdentityKind,
       });
+      if (existing) {
+        delete existing.publishedAnalysisRevisionId;
+        delete existing.progress;
+        existing.blockedDependencies = blockedDependencies;
+        existing.state = blockedDependencies.length ? "blocked" : "queued";
+        existing.queuePosition = nextQueuePosition(this.#state.jobs);
+        existing.updatedAt = timestamp;
+        await this.#persist();
+        return structuredClone(existing);
+      }
       const job = AnalysisJobSchema.parse({
         attemptIds: [],
         blockedDependencies,

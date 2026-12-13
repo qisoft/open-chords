@@ -129,7 +129,6 @@ export function createSidecarContainedAnalyzer(options: {
 }
 
 type LocalAnalysisOptions = {
-  activateUnedited?: boolean;
   analyzer: LocalContainedAnalyzer;
   attemptTimeoutMs?: number;
   idFactory?: () => string;
@@ -152,14 +151,7 @@ export class LocalAnalysisService {
   static async open(options: LocalAnalysisOptions): Promise<LocalAnalysisService> {
     const runner = createLocalAnalysisRunner(options);
     const jobs = await AnalysisJobs.open({
-      authority: options.activateUnedited
-        ? {
-            getProjectRange: (id) => options.library.getProjectRange(id),
-            getSnapshot: (id) => options.library.getSnapshot(id),
-            publishAnalysisRevision: (input) =>
-              options.library.publishAnalysisRevision({ ...input, activateUnedited: true }),
-          }
-        : options.library,
+      authority: options.library,
       ...(options.attemptTimeoutMs === undefined
         ? {}
         : { attemptTimeoutMs: options.attemptTimeoutMs }),
@@ -179,15 +171,34 @@ export class LocalAnalysisService {
   }
 
   async analyzeProject(input: {
+    signal?: AbortSignal;
     projectId: string;
     recipe: AnalysisRecipe;
   }): Promise<ReturnType<AnalysisJobs["get"]>> {
+    const { signal } = input;
+    signal?.throwIfAborted();
     let job = await this.submitProject(input);
-    if (job.state === "retryable" || job.state === "cancelled")
-      job = await this.#jobs.retry(job.id);
-    if (job.state === "awaiting_confirmation") job = await this.#jobs.confirmQueued(job.id);
-    if (job.state === "queued") await this.#jobs.runNext();
-    return this.#jobs.get(job.id);
+    let cancellation: Promise<unknown> | undefined;
+    const abort = () => {
+      cancellation = this.#jobs.cancel(job.id);
+      void cancellation.catch(() => {});
+    };
+    signal?.addEventListener("abort", abort, { once: true });
+    try {
+      if (signal?.aborted) abort();
+      signal?.throwIfAborted();
+      if (job.state === "retryable" || job.state === "cancelled")
+        job = await this.#jobs.retry(job.id);
+      signal?.throwIfAborted();
+      if (job.state === "awaiting_confirmation") job = await this.#jobs.confirmQueued(job.id);
+      signal?.throwIfAborted();
+      if (job.state === "queued") await this.#jobs.runNext();
+      signal?.throwIfAborted();
+      return this.#jobs.get(job.id);
+    } finally {
+      signal?.removeEventListener("abort", abort);
+      await cancellation;
+    }
   }
 
   async cancel(jobId: string): Promise<AnalysisJobSnapshot> {

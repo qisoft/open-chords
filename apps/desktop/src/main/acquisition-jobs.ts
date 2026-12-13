@@ -8,7 +8,6 @@ import { z } from "zod";
 
 import { createAcquiredSnapshot, AcquisitionPublicationUncertain } from "./acquired-snapshots.ts";
 import { type AcquisitionNetwork } from "./acquisition-broker.ts";
-import { copyAcquiredFile } from "./acquisition-files.ts";
 import { acquisitionProofFailureChain } from "./acquisition-proof-diagnostics.ts";
 import {
   openContainedAcquisitionAttempt,
@@ -287,7 +286,10 @@ export class AcquisitionJobs {
       });
     await this.#persist(this.#jobs);
   }
-  async start(raw: { url: string }, editorRecordingPath?: string): Promise<AcquisitionJob> {
+  async start(
+    raw: { url: string },
+    readRecording?: (path: string) => Promise<void>,
+  ): Promise<AcquisitionJob> {
     let videoId: string;
     try {
       const input = z.strictObject({ url: z.string().max(4096) }).parse(raw);
@@ -350,7 +352,7 @@ export class AcquisitionJobs {
       await this.#persist([...this.#jobs, job]);
       this.#jobs.push(job);
       if (attempt) {
-        const done = this.#run(job, attempt, abort.signal, editorRecordingPath).finally(() =>
+        const done = this.#run(job, attempt, abort.signal, readRecording).finally(() =>
           this.#active.delete(job.id),
         );
         this.#active.set(job.id, { abort, done });
@@ -405,7 +407,7 @@ export class AcquisitionJobs {
     job: AcquisitionJob,
     attempt: z.infer<typeof Attempt>,
     signal: AbortSignal,
-    editorRecordingPath?: string,
+    readRecording?: (path: string) => Promise<void>,
   ): Promise<AcquisitionJob> {
     const { runtime, validation, library, policyHash } = this.#options;
     if (!runtime || !validation || !library || !policyHash)
@@ -517,12 +519,9 @@ export class AcquisitionJobs {
             },
           });
           await this.#stage(job.id, "publishing");
-          if (editorRecordingPath) {
-            await copyAcquiredFile(canonical.path, editorRecordingPath, {
-              bytes: canonical.byteSize,
-              sha256: canonical.byteFingerprint.slice(7),
-            });
-          }
+          signal.throwIfAborted();
+          await readRecording?.(canonical.path);
+          signal.throwIfAborted();
           const source = await library.publishYouTubeSnapshot({
             snapshot,
             mediaPath: canonical.acquiredPath,

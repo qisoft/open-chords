@@ -60,7 +60,7 @@ static bool canonical_child_of(const char *root, const char *candidate) {
       (real_candidate[root_length] == '/' || real_candidate[root_length] == '\0');
 }
 
-static bool matches_embedded_runtime(const char *runtime_root, const char *executable) {
+static bool matches_embedded_runtime(const char *runtime_root, const char *executable, xpc_object_t arguments) {
   CFBundleRef bundle = CFBundleGetMainBundle();
   if (bundle == NULL) return false;
   CFURLRef resources = CFBundleCopyResourcesDirectoryURL(bundle);
@@ -74,8 +74,8 @@ static bool matches_embedded_runtime(const char *runtime_root, const char *execu
   char canonical_executable[PATH_MAX];
   if (realpath(runtime_root, canonical_runtime) == NULL ||
       realpath(executable, canonical_executable) == NULL) return false;
-  const char *runtimes[] = {"open-chords-analysis", "open-chords-alignment", "open-chords-acquisition"};
-  const char *executables[] = {"open-chords-analysis", "open-chords-alignment-worker", "open-chords-extractor-worker"};
+  const char *runtimes[] = {"open-chords-analysis", "open-chords-alignment", "open-chords-acquisition", "open-chords-fusion"};
+  const char *executables[] = {"open-chords-analysis", "open-chords-alignment-worker", "open-chords-extractor-worker", "py/bin/python3.12"};
   for (size_t index = 0; index < sizeof(runtimes) / sizeof(runtimes[0]); index++) {
     char expected_runtime[PATH_MAX];
     char expected_executable[PATH_MAX];
@@ -88,7 +88,19 @@ static bool matches_embedded_runtime(const char *runtime_root, const char *execu
     if (realpath(expected_runtime, canonical_expected_runtime) != NULL &&
         realpath(expected_executable, canonical_expected_executable) != NULL &&
         strcmp(canonical_expected_runtime, canonical_runtime) == 0 &&
-        strcmp(canonical_expected_executable, canonical_executable) == 0) return true;
+        strcmp(canonical_expected_executable, canonical_executable) == 0) {
+      if (strcmp(runtimes[index], "open-chords-fusion") != 0) return true;
+      // Never expose an interpreter with caller-controlled arguments over XPC.
+      if (xpc_array_get_count(arguments) != 3) return false;
+      const char *program = xpc_array_get_string(arguments, 0);
+      const char *flags = xpc_array_get_string(arguments, 1);
+      const char *script = xpc_array_get_string(arguments, 2);
+      char entry[PATH_MAX];
+      return program && flags && script &&
+          strcmp(program, executable) == 0 && strcmp(flags, "-IBu") == 0 &&
+          snprintf(entry, sizeof(entry), "%s/entry.py", runtime_root) < (int)sizeof(entry) &&
+          strcmp(script, entry) == 0;
+    }
   }
   return false;
 }
@@ -126,7 +138,7 @@ static void launch(xpc_connection_t peer, xpc_object_t message) {
   }
   const char *container = getenv("HOME");
   if (container == NULL || !canonical_child_of(container, workspace) ||
-      !matches_embedded_runtime(runtime_root, executable)) {
+      !matches_embedded_runtime(runtime_root, executable, arguments)) {
     fail(control, "path_boundary_failed");
     close(input);
     close(output);

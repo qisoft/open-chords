@@ -550,6 +550,23 @@ export async function openAlignmentJobs(options: Options) {
               sha256,
             })) ?? [],
         });
+        if (
+          recipe.anchors.length &&
+          Buffer.byteLength(
+            canonicalSerialize({
+              recipe,
+              recipeHash: hash(recipe),
+              document: { ...document, language: pack?.language ?? document.language },
+              audioHash: "sha256:" + "0".repeat(64),
+            }),
+          ) >
+            256 * 1024
+        ) {
+          recipe.anchors = resolveLyricsAnchors(project).filter(
+            (anchor) =>
+              anchor.lyricsDocumentId === document.id && anchor.analysisRevisionId === revision.id,
+          );
+        }
         const key = hash(recipe);
         const existing = jobs.find((job) => job.key === key);
         if (existing) return structuredClone(existing);
@@ -596,7 +613,8 @@ export function alignmentWindows(
   for (const line of document.lines) {
     const words = tokens.get(line.id);
     const timing = times.get(line.id);
-    if (!words?.length || timing?.state !== "matched") continue;
+    if (!words?.length) continue;
+    if (timing?.state !== "matched") return anchors;
     if (timing.startSample < (windows.at(-1)?.endSample ?? 0) || windows.length >= 1000)
       return anchors;
     windows.push({

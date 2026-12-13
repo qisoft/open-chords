@@ -3709,3 +3709,64 @@ summary {
     padding-inline: 7px;
   }
 }
+
+.analysis-screen .analysis-cancel {
+  position: absolute;
+  bottom: 5vh;
+  left: 50%;
+  transform: translateX(-50%);
+  border-radius: 999px;
+  padding: 8px 26px;
+}
+
+.import-options-row,
+.youtube-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px 16px;
+  flex-wrap: wrap;
+}
+.import-options-row {
+  flex: 1 1 100%;
+}
+.youtube-song-form .import-options-row label {
+  display: inline-flex;
+  flex: 0 1 auto;
+  align-items: center;
+}
+.youtube-song-form .import-options-row input {
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  accent-color: var(--accent);
+}
+.youtube-source article {
+  overflow-wrap: anywhere;
+}
+.youtube-source :is(input[type="url"], input[type="number"]),
+.youtube-source select {
+  display: block;
+  background: #262120;
+  color: inherit;
+  border: 1px solid #554846;
+  border-radius: 10px;
+  margin: 8px 0;
+  padding: 8px;
+  max-width: 100%;
+}
+.youtube-source input[type="url"] {
+  width: 100%;
+}
+.song-lyrics ul {
+  padding: 0;
+  list-style: none;
+}
+.song-lyrics li button {
+  width: 100%;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.song-lyrics button[aria-pressed="true"] {
+  border-color: var(--accent);
+  color: var(--accent);
+}

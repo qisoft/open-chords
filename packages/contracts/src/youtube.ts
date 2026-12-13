@@ -5,9 +5,23 @@ const playbackSession = { sessionId: z.string().regex(/^playback_[a-f0-9]{32}$/)
 
 export const YouTubeActionSchema = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("status") }),
+  z.strictObject({ type: z.literal("cancel_song") }),
   z.strictObject({ type: z.literal("analyze_song"), projectId: DesktopMessageIdSchema }),
   z.strictObject({ type: z.literal("open_import_log") }),
-  z.strictObject({ type: z.literal("open_song"), url: z.string().min(1).max(4096) }),
+  z.strictObject({
+    type: z.literal("open_song"),
+    url: z.string().min(1).max(4096),
+    saveOffline: z.boolean().optional(),
+    confirmChangedAudio: z
+      .string()
+      .regex(/^sha256:[a-f0-9]{64}$/)
+      .optional(),
+  }),
+  z.strictObject({ type: z.literal("inspect_cache"), offset: z.number().int().min(0).max(10000) }),
+  z.strictObject({
+    type: z.literal("remove_cached_audio"),
+    id: z.string().regex(/^cache_[a-f0-9]{32}$/),
+  }),
   z.strictObject({ type: z.literal("acquire"), url: z.string().min(1).max(4096) }),
   z.strictObject({ type: z.literal("cancel_acquisition"), jobId: z.string().uuid() }),
   z.strictObject({ type: z.literal("clear_acquisition_history") }),

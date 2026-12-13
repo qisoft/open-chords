@@ -76,21 +76,11 @@ export function createContainedAlignmentWorker(options: Options): AlignmentWorke
     const dictionary = pack.artifacts.find((item) => item.format === "file");
     if (!acoustic || !dictionary) throw new Error("Alignment pack is incomplete");
     await input.reportStage("staging");
-    const journal = await journalRoot(options.stateRoot);
-    const identifier = randomUUID();
-    const marker = join(journal, identifier);
-    const handle = await open(marker, "wx", 0o600);
-    try {
-      await handle.sync();
-    } finally {
-      await handle.close();
-    }
-    await syncDirectory(journal);
-    const prepared = preparePackagedWorkspace(
+    const { prepared, marker, journal } = await prepareAlignmentWorkspace(
+      options.stateRoot,
       process.platform,
       containment.helperPath,
       options.runtimeRoot,
-      identifier,
     );
     let client: SidecarClient | undefined;
     let reaped = true;
@@ -226,7 +216,28 @@ export function createContainedAlignmentWorker(options: Options): AlignmentWorke
   };
 }
 
-async function cleanupAlignment(
+/** Both lyric engines use the same recoverable native workspace namespace. */
+export async function prepareAlignmentWorkspace(
+  stateRoot: string,
+  platform: "darwin" | "win32",
+  helperPath: string,
+  runtimeRoot: string | null,
+) {
+  const journal = await journalRoot(stateRoot);
+  const identifier = randomUUID();
+  const marker = join(journal, identifier);
+  const handle = await open(marker, "wx", 0o600);
+  try {
+    await handle.sync();
+  } finally {
+    await handle.close();
+  }
+  await syncDirectory(journal);
+  const prepared = preparePackagedWorkspace(platform, helperPath, runtimeRoot, identifier);
+  return { prepared, marker, journal };
+}
+
+export async function cleanupAlignment(
   client: SidecarClient | undefined,
   prepared: ReturnType<typeof preparePackagedWorkspace>,
   marker: string,

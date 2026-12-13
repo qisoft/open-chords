@@ -1,14 +1,16 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { constants, createReadStream, createWriteStream } from "node:fs";
-import { copyFile, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, lstat, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { promisify } from "node:util";
 
 import type { FusionAction, FusionStatus } from "@open-chords/contracts";
+import { z } from "zod";
 
+import { readBoundedFile } from "./bounded-file.ts";
 import { assets } from "./fusion-assets.ts";
 import type { NetworkMode } from "./network-mode.ts";
 
@@ -18,18 +20,71 @@ type Build = {
   platform: string;
   arch: string;
   bytes: number;
-  revision?: string;
+  archive?: string;
 };
 declare const OPEN_CHORDS_FUSION_BUILD: Build | null;
 type Asset = (typeof assets)[number];
-const size = async (path: string) => (await stat(path).catch(() => null))?.size ?? 0;
-const exists = async (path: string) => !!(await stat(path).catch(() => null));
+const size = async (path: string) => {
+  const stat = await lstat(path).catch(() => null);
+  if (stat && (!stat.isFile() || stat.nlink !== 1)) throw Error("Invalid Fusion file");
+  return stat?.size ?? 0;
+};
+const exists = async (path: string) => !!(await lstat(path).catch(() => null));
 const clear = (path: string) => rm(path, { recursive: true, force: true });
 async function hash(path: string, signal?: AbortSignal) {
   const h = createHash("sha256");
   for await (const chunk of createReadStream(path, { signal })) h.update(chunk);
   return h.digest("hex");
 }
+/** Inspect the actual private Windows copy or the signed XPC resources, including
+ * extra importable modules. Only enumerate paths obtained from the filesystem. */
+export async function verifyFusionRuntime(root: string, build: Build, signal: AbortSignal) {
+  const manifest = await readBoundedFile(join(root, "runtime-info.json"), 12 * 1024 * 1024);
+  if (createHash("sha256").update(manifest).digest("hex") !== build.sha)
+    throw Error("Invalid Fusion manifest");
+  const expected = new Map(
+    Object.entries(
+      z
+        .record(z.string(), z.string().regex(/^[0-9a-f]{64}$/))
+        .parse(JSON.parse(manifest.toString("utf8"))),
+    ),
+  );
+  if (
+    expected.get("align.py") !== build.worker ||
+    !expected.has("entry.py") ||
+    !expected.has("session.py") ||
+    !expected.has(build.platform === "win32" ? "py/python.exe" : "py/bin/python3.12")
+  )
+    throw Error("Incomplete Fusion manifest");
+  let remaining = 100000;
+  async function visit(directory: string, prefix: string, depth: number) {
+    signal.throwIfAborted();
+    if (depth > 64 || !(await lstat(directory)).isDirectory())
+      throw Error("Invalid Fusion runtime directory");
+    const names = await readdir(directory, { withFileTypes: true });
+    remaining -= names.length;
+    if (remaining < 0) throw Error("Oversized Fusion runtime");
+    for (const entry of names) {
+      signal.throwIfAborted();
+      const name = prefix + entry.name;
+      if (name === "runtime-info.json") continue;
+      const path = join(directory, entry.name);
+      if (entry.isDirectory()) await visit(path, name + "/", depth + 1);
+      else {
+        if (
+          !entry.isFile() ||
+          !expected.has(name) ||
+          (await hash(path, signal)) !== expected.get(name)
+        )
+          throw Error("Invalid Fusion runtime file");
+        expected.delete(name);
+      }
+    }
+  }
+  await visit(root, "", 0);
+  if (expected.size) throw Error("Missing Fusion runtime file");
+}
+
 async function download(
   asset: Asset,
   path: string,
@@ -123,7 +178,7 @@ export class FusionStore {
     this.stage = join(this.root, "staging");
     this.previous = join(this.root, "previous");
     this.revision = createHash("sha256")
-      .update(JSON.stringify([build.revision ?? build.sha, build.worker, files]))
+      .update(JSON.stringify([build.sha, build.worker, files]))
       .digest("hex");
     const total = files.reduce((sum, f) => sum + f.bytes, 0);
     this.info = {
@@ -171,24 +226,66 @@ export class FusionStore {
     info.installed = await exists(this.active);
     info.state = info.installed ? "update" : "missing";
     info.received = 0;
-    if ((await readFile(join(this.active, "installed"), "utf8").catch(() => "")) !== this.revision)
-      return;
     if (
-      !(await size(
-        join(this.active, process.platform === "win32" ? "py/python.exe" : "py/bin/python3.12"),
-      ))
+      (await readBoundedFile(join(this.active, "installed"), 64).catch(() => null))?.toString() !==
+      this.revision
     )
       return;
-    if ((await hash(join(this.active, "align.py")).catch(() => "")) !== this.build.worker) return;
-    for (const f of this.files) if ((await size(join(this.active, f.name))) !== f.bytes) return;
+    // This is a startup hint only. The exact staged inputs are rehashed for every launch.
+    for (const f of this.files)
+      if ((await size(join(this.active, f.name)).catch(() => 0)) !== f.bytes) return;
     info.state = "ready";
     info.received = info.total;
+  }
+  get embeddedRuntime() {
+    return join(
+      this.resources,
+      "../../XPCServices/OpenChordsAnalysisService.xpc/Contents/Resources/open-chords-fusion",
+    );
+  }
+  private async verifyPackage(signal: AbortSignal) {
+    if (this.build.archive) {
+      if ((await hash(join(this.resources, "engine.tgz"), signal)) !== this.build.archive)
+        throw Error("Invalid Fusion archive");
+    } else await verifyFusionRuntime(this.embeddedRuntime, this.build, signal);
+  }
+  private async stageInputs(runtime: string, workspace: string, signal: AbortSignal) {
+    try {
+      if (this.build.archive) {
+        await this.verifyPackage(signal);
+        const tar = join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe");
+        await promisify(execFile)(
+          tar,
+          ["-xzf", join(this.resources, "engine.tgz"), "-C", runtime],
+          { windowsHide: true, signal },
+        );
+      }
+      for (const file of this.files) {
+        signal.throwIfAborted();
+        const source = join(this.active, file.name);
+        const path = join(workspace, "models", file.name);
+        if ((await size(source)) !== file.bytes) throw Error("Invalid Fusion model");
+        await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+        await copyFile(source, path, constants.COPYFILE_FICLONE | constants.COPYFILE_EXCL);
+        if ((await hash(path, signal)) !== file.sha) throw Error("Invalid Fusion model");
+      }
+      await verifyFusionRuntime(runtime, this.build, signal);
+    } catch (error) {
+      if (!signal.aborted) {
+        this.info.state = "update";
+        await rm(join(this.active, "installed"), { force: true });
+        this.info.error =
+          "Unable to verify the karaoke engine or models. Check free space and repair the installation.";
+      }
+      throw error;
+    }
   }
   acquire() {
     if (this.info.state !== "ready") return undefined;
     this.users++;
     return {
-      root: this.active,
+      stageInputs: (runtime: string, workspace: string, signal: AbortSignal) =>
+        this.stageInputs(runtime, workspace, signal),
       release: () => {
         this.users--;
       },
@@ -258,7 +355,10 @@ export class FusionStore {
       if (!(await size(path))) {
         for (const base of [this.active, join(homedir(), ".local/share/open-chords/karaoke-v1")]) {
           const source = join(base, file.name);
-          if ((await size(source)) === file.bytes && (await hash(source, signal)) === file.sha) {
+          if (
+            (await size(source).catch(() => 0)) === file.bytes &&
+            (await hash(source, signal)) === file.sha
+          ) {
             await copyFile(source, path, constants.COPYFILE_FICLONE);
             break;
           }
@@ -276,20 +376,11 @@ export class FusionStore {
       this.info.received = completed;
     }
     this.info.state = "preparing";
-    const archive = join(this.resources, "engine.tgz");
-    if ((await hash(archive, signal)) !== this.build.sha) throw Error("runtime integrity");
-    for (const name of ["py", "deps", "kara", "align.py"]) await clear(join(this.stage, name));
-    const tar =
-      process.platform === "win32"
-        ? join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe")
-        : "/usr/bin/tar";
-    await promisify(execFile)(tar, ["-xzf", archive, "-C", this.stage], {
-      windowsHide: true,
-      signal,
-    });
-    if ((await hash(join(this.stage, "align.py"), signal)) !== this.build.worker)
-      throw Error("worker integrity");
-    await writeFile(join(this.stage, "installed"), this.revision);
+    await this.verifyPackage(signal);
+    // Migrate old staging trees without ever running user-writable Python code.
+    for (const name of ["py", "deps", "kara", "align.py", "installed"])
+      await clear(join(this.stage, name));
+    await writeFile(join(this.stage, "installed"), this.revision, { flag: "wx", mode: 0o600 });
     signal.throwIfAborted();
     await clear(this.previous);
     if (await exists(this.active)) await rename(this.active, this.previous);

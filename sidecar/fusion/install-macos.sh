@@ -1,5 +1,6 @@
 #!/bin/bash
-# Optional personal-use engine. Run explicitly, independently of packaging.
+# Optional model prefetch for personal use. In the packaged app, choose Install
+# to import verified files. The engine is supplied by the signed XPC service.
 set -euo pipefail
 umask 077
 cd "$(dirname "$0")"
@@ -8,10 +9,6 @@ root="$HOME/.local/share/open-chords/karaoke-v1"
 if [[ -e "$root" ]]; then echo "Engine directory already exists: $root" >&2; exit 1; fi
 mkdir -p "$(dirname "$root")"
 mkdir "$root"
-uv venv --python 3.12 "$root/v"
-uv pip install --python "$root/v/bin/python" --no-deps -r requirements.txt
-git clone --no-checkout https://github.com/hcx-labs/echora-kara.git "$root/kara"
-git -C "$root/kara" checkout --detach 36924a823eae724acad1e23abf0957f6dc428316
 download() {
   local url="$1" file="$2"
   mkdir -p "$root/$(dirname "$file")"
@@ -31,5 +28,4 @@ download https://dl.fbaipublicfiles.com/fasttext/supervised-models/lid.176.ftz l
 download https://raw.githubusercontent.com/nltk/nltk_data/gh-pages/packages/corpora/cmudict.zip nltk_data/corpora/cmudict.zip
 manifest="$PWD/assets.sha256"
 (cd "$root" && shasum -a 256 -c "$manifest")
-# Only make the engine discoverable when all assets have been verified.
-cp align.py "$root/align.py"
+echo "Models verified. Select Install in Open Chords to import them."

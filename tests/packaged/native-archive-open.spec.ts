@@ -207,6 +207,7 @@ test("installed native archive Open preserves cancellation, rejects hostile inpu
         const page = context
           .pages()
           .find((candidate) => candidate.url().startsWith("open-chords://"))!;
+        await page.getByRole("button", { name: "Add song", exact: true }).click();
         const importButton = page.getByTestId("archives.import.button");
         const status = page.getByTestId("archives.import.status");
         await expect(importButton).toBeVisible();

@@ -36,7 +36,9 @@ const HandshakeSchema = z.object({
   sequence: z.literal(0),
   type: z.literal("handshake"),
 });
+const ProgressSchema = z.enum(["voice", "music", "echora"]);
 const HeartbeatSchema = z.object({
+  progress: ProgressSchema.optional(),
   nonce: NonceSchema,
   sequence: z.number().int().positive(),
   type: z.literal("heartbeat"),
@@ -110,6 +112,9 @@ const SidecarSessionRequestSchema = z.object({
   nonce: NonceSchema,
   requestId: RequestIdSchema,
   signal: z.instanceof(AbortSignal).optional(),
+  onProgress: z
+    .custom<(stage: z.infer<typeof ProgressSchema>) => void>((value) => typeof value === "function")
+    .optional(),
   timeoutMs: z.number().positive().finite(),
 });
 
@@ -261,6 +266,8 @@ class OutputInbox {
   async #pump(stdout: AsyncIterable<Uint8Array>): Promise<void> {
     try {
       for await (const message of decodeSidecarFrames(stdout)) {
+        if (this.#messages.length >= 32)
+          throw new SidecarSessionError("protocol_violation", "Sidecar message queue overflow");
         this.#messages.push(message);
         this.#notify();
       }
@@ -390,6 +397,7 @@ export async function runSidecarProtocol(
         continue;
       }
       validateSessionMessage(message, request, expectedSequence);
+      if (message.type === "heartbeat" && message.progress) request.onProgress?.(message.progress);
       expectedSequence += 1;
       messageDeadlineAt = Date.now() + policy.heartbeatTimeoutMs;
       if (message.type === "cancel_ack" || message.type === "cleanup_complete") {

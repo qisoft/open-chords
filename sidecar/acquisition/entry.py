@@ -187,11 +187,14 @@ def parameters():
     }
 
 
+HTTP_CHUNK_SIZE = 8 * 1024 * 1024
+
+
 def transport_proof(ydl, video_id):
     # Release-owned protocol proof. It does not claim real YouTube extraction.
     with ydl.urlopen(Request(f"https://www.youtube.com/watch?v={video_id}")) as response:
         fixture = json.loads(response.read())
-    downloader = HttpFD(ydl, {**ydl.params, "continuedl": True})
+    downloader = HttpFD(ydl, {**ydl.params, "continuedl": True, "http_chunk_size": HTTP_CHUNK_SIZE if fixture.get("chunked") else 0})
     if not downloader.real_download("media.bin", {"url": fixture["url"], "ext": "m4a", "protocol": "https"}):
         raise ValueError("transfer_failed")
 
@@ -200,7 +203,7 @@ def acquire(ydl, video_id):
     info = ydl.extract_info(f"https://www.youtube.com/watch?v={video_id}", download=False, ie_key="Youtube")
     if not isinstance(info, dict) or info.get("id") != video_id or info.get("_type", "video") != "video" or info.get("is_live") or info.get("live_status") in ("is_live", "post_live", "is_upcoming"):
         raise ValueError("unsupported_delivery")
-    eligible = [item for item in reversed(info.get("formats") or []) if item.get("protocol") == "https" and not item.get("manifest_url") and not item.get("fragments") and not item.get("has_drm") and item.get("acodec") not in (None, "none") and not item.get("is_from_start")]
+    eligible = [item for item in reversed(info.get("formats") or []) if (item.get("filesize") or item.get("filesize_approx") or 0) <= ydl.params["max_filesize"] and item.get("protocol") == "https" and not item.get("manifest_url") and not item.get("fragments") and not item.get("has_drm") and item.get("acodec") not in (None, "none") and not item.get("is_from_start")]
     audio = [item for item in eligible if item.get("vcodec") == "none"]
     combined = [item for item in eligible if item.get("vcodec") not in (None, "none")]
     if not (audio or combined):
@@ -208,7 +211,7 @@ def acquire(ydl, video_id):
     selected = (audio or combined)[0]
     # Invoke only the built-in progressive HTTP downloader. No downloader selection,
     # external command, merger or postprocessor can be selected by provider data.
-    downloader = HttpFD(ydl, {**ydl.params, "continuedl": True, "http_chunk_size": 1024 * 1024})
+    downloader = HttpFD(ydl, {**ydl.params, "continuedl": True, "http_chunk_size": HTTP_CHUNK_SIZE})
     # The normal download entry point honors the provider's availability timestamp.
     downloaded, _ = downloader.download("media.bin", {
         "url": selected["url"], "ext": selected["ext"], "protocol": "https",

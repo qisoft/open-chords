@@ -92,7 +92,7 @@ export function ModelPacks({ api }: { api: OpenChordsDesktopApi }) {
           {result && (
             <>
               <p>
-                {result.runtime.available
+                {result.runtime?.available
                   ? `MFA 3.4.1 included · ${size(result.runtime.installedBytes)} installed · ${size(result.runtime.transferBytes)} compressed.`
                   : "Only manual timing is available in this build."}
               </p>
@@ -137,7 +137,7 @@ export function ModelPacks({ api }: { api: OpenChordsDesktopApi }) {
                     ) : (
                       <button
                         type="button"
-                        disabled={pending || result.offline || !result.runtime.available}
+                        disabled={pending || result.offline || !result.runtime?.available}
                         onClick={() => void perform({ type: "install", packId: pack.id })}
                       >
                         <Download size={16} aria-hidden="true" />

@@ -1,19 +1,28 @@
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { addLyricsDocument, parseProjectContract } from "@open-chords/domain";
 import { it, expect, vi } from "vitest";
 
+import { ALIGNMENT_PACKS } from "../apps/desktop/src/main/alignment-packs.ts";
+import { openAlignmentService } from "../apps/desktop/src/main/alignment-service.ts";
 import {
+  readEngineResult,
   correctTiming,
   createKaraokeTiming,
   karaokeInput,
   saveTiming,
 } from "../apps/desktop/src/main/karaoke-timing.ts";
+import { LocalMediaService } from "../apps/desktop/src/main/local-media.ts";
+import { openModelStore } from "../apps/desktop/src/main/model-store.ts";
+import { openProjectLibrary } from "../apps/desktop/src/main/project-library.ts";
+import { parseSidecarSessionResult } from "../apps/desktop/src/main/sidecar-session.ts";
 import { withCorrectedWords } from "../apps/desktop/src/renderer/use-karaoke-timing.ts";
 import { buildWorkspaceContent } from "../apps/desktop/src/renderer/workspace-content.ts";
+import { goldenRecords } from "./support/editor-fixture.ts";
 
 function fixture() {
   const p = parseProjectContract(
@@ -87,4 +96,132 @@ it("plays corrected words without replacing the source document or manual marks"
       p.sampleRate,
     ).lines[0]!.tokens[0]!.startSample,
   ).toEqual(4);
+});
+
+it("rejects oversized worker artifacts in place before reading the audio prior", async () => {
+  const root = await mkdtemp(join(tmpdir(), "oc-worker-size-"));
+  try {
+    const input = karaokeInput(fixture(), "audio", 0)!;
+    const artifact = parseSidecarSessionResult({
+      type: "result",
+      sequence: 1,
+      nonce: "nonce",
+      jobId: "job",
+      requestId: "req",
+      artifact: {
+        path: "alignment-result.json",
+        byteSize: 2,
+        sha256: createHash("sha256").update("{}").digest("hex"),
+      },
+    }).artifact;
+    await writeFile(join(root, artifact.path), "{}x");
+    await expect(
+      readEngineResult(root, input, new AbortController().signal, artifact),
+    ).rejects.toThrow("bounded file");
+    await expect(
+      readEngineResult(root, input, new AbortController().signal, {
+        ...artifact,
+        byteSize: 3 * 1024 * 1024,
+      }),
+    ).rejects.toThrow("artifact");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it.each(["sleep", "dispose"])("invalidates pending karaoke lookups across %s", async (mode) => {
+  const stateRoot = await mkdtemp(join(tmpdir(), "oc-lifecycle-"));
+  try {
+    const library = await openProjectLibrary({ stateRoot });
+    const media = new LocalMediaService({ library, pickFile: async () => null });
+    const modelStore = await openModelStore({
+      stateRoot,
+      packs: [],
+      runtime: ALIGNMENT_PACKS[0]!.runtime,
+    });
+    const project = fixture();
+    const snapshot = JSON.parse(
+      readFileSync(
+        new URL("../packages/testkit/contracts/v1/valid/project-envelope.json", import.meta.url),
+        "utf8",
+      ),
+    );
+    await library.createProject({
+      envelope: { ...snapshot, payload: project },
+      records: goldenRecords(),
+    });
+    const source = Promise.withResolvers<Awaited<ReturnType<typeof media.getAnalysisSource>>>();
+    const pending = Promise.withResolvers<void>();
+    vi.spyOn(media, "getAnalysisSource").mockImplementation(() => {
+      pending.resolve();
+      return source.promise;
+    });
+    const service = await openAlignmentService({
+      stateRoot,
+      packs: [],
+      runtimeManifestHash: "a".repeat(64),
+      library,
+      media,
+      modelStore,
+      worker: async () => {
+        throw Error("unexpected worker");
+      },
+    });
+    const request = service.perform({
+      type: "karaoke",
+      projectId: project.id,
+      lyricsDocumentId: project.activeView!.lyricsDocumentId!,
+      alignmentId: project.activeView!.lyricsAlignmentId!,
+      retry: false,
+    });
+    await pending.promise;
+    if (mode === "dispose") await service.dispose();
+    else {
+      await service.setSuspended(true);
+      await service.setSuspended(false);
+    }
+    source.resolve({ canonicalAudioFingerprint: "audio", sourceSnapshotId: "source" });
+    await expect(request).rejects.toMatchObject({ code: "busy" });
+    if (mode !== "dispose") await service.dispose();
+  } finally {
+    await rm(stateRoot, { recursive: true, force: true });
+  }
+});
+
+it("protects a manually moved line from cached word marks across undo and redo", () => {
+  const p = fixture();
+  const active = p.activeView!;
+  const layer = p.editLayers.find((item) => item.id === active.editLayerId)!;
+  const originalPosition = active.editHistoryPosition;
+  const line = buildWorkspaceContent(p).lines[0]!;
+  layer.transactions.splice(originalPosition, layer.transactions.length, {
+    id: "transaction_move_line",
+    parentTransactionId: layer.transactions[originalPosition - 1]?.id ?? null,
+    operations: [
+      {
+        type: "set_lyrics_line_timing",
+        lineId: line.id,
+        alignmentId: active.lyricsAlignmentId!,
+        timing: {
+          state: "matched",
+          startSample: 800,
+          endSample: 8000,
+          assertion: { state: "asserted", reasonCodes: ["user_authored"], evidence: [] },
+        },
+      },
+    ],
+  });
+  for (const position of [originalPosition + 1, originalPosition, originalPosition + 1]) {
+    active.editHistoryPosition = position;
+    const content = buildWorkspaceContent(parseProjectContract(p));
+    const result = withCorrectedWords(
+      content,
+      [
+        [1, 10, 40],
+        [10000, 11000, 12000],
+      ],
+      p.sampleRate,
+    );
+    expect(result.lines[0]!.startSample).toBe(position === originalPosition ? 1 : 800);
+  }
 });

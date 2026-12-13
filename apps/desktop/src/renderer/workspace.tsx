@@ -78,6 +78,14 @@ export function ProjectWorkspace({
   onOpenSong: (id: string, message?: string) => Promise<void>;
 }) {
   const song = snapshot.project.extensions["openchords.youtube"];
+  const sourceUrl =
+    song &&
+    typeof song === "object" &&
+    "videoId" in song &&
+    typeof song.videoId === "string" &&
+    /^[A-Za-z0-9_-]{11}$/.test(song.videoId)
+      ? "https://youtu.be/" + song.videoId
+      : "";
   const songTitle =
     song && typeof song === "object" && "title" in song && typeof song.title === "string"
       ? song.title
@@ -92,13 +100,26 @@ export function ProjectWorkspace({
   const practice = useMemo(() => getPracticeState(snapshot.project), [snapshot.project]);
   const loop = useMemo(() => resolvePracticeLoop(snapshot.project), [snapshot.project]);
   const loopRegionId = practice.loop?.firstBarId ?? null;
+  const [draftOpen, setDraftOpen] = useState(false);
+  const [timingOpen, setTimingOpen] = useState(false);
+  const [leaving, setLeaving] = useState<"library" | "player" | null>(null);
+  const leaveEditor = (target: "library" | "player") => {
+    if (draftOpen && !leaving) {
+      setLeaving(target);
+      return;
+    }
+    setLeaving(null);
+    if (target === "library") onLibrary();
+    else setEditing(false);
+  };
   const [savingPractice, setPracticePending] = useState(false);
   const [replacedRevision, setReplacedRevision] = useState<string>();
   // A commit acknowledgement can precede the refreshed project snapshot.
   const practicePending = savingPractice || replacedRevision === snapshot.projectRevisionId;
+  const settingsDisabled = practicePending || snapshot.compatibility === "read_only";
   const [practiceMessage, setPracticeMessage] = useState("");
   const changePractice = async (action: PracticeAction) => {
-    if (practicePending) return;
+    if (settingsDisabled) return;
     setPracticePending(true);
     setPracticeMessage("Saving practice…");
     try {
@@ -186,14 +207,18 @@ export function ProjectWorkspace({
       }
       setPlayback(response);
       if (response.type === "media.source_unavailable") {
-        setPlaybackError("The verified Source is unavailable. Relink it to enable playback.");
+        setPlaybackError(
+          sourceUrl
+            ? "Use Open song to restore audio from YouTube. Saved chords and lyrics stay in the Library."
+            : "The verified Source is unavailable. Relink it to enable playback.",
+        );
       }
       return undefined;
     });
     return () => {
       current = false;
     };
-  }, [api, snapshot.project.id]);
+  }, [api, snapshot.project.id, sourceUrl]);
 
   useEffect(() => {
     const audio = audioRef.current;
@@ -222,7 +247,7 @@ export function ProjectWorkspace({
   }, [playback, snapshot.project.durationSamples, snapshot.project.sampleRate]);
 
   useEffect(() => {
-    if (clock === null) return undefined;
+    if (clock === null || timingOpen) return undefined;
     let current = true;
     let wasPlaying = clock.getSnapshot().playing;
     const unsubscribe = clock.subscribe(() => {
@@ -251,7 +276,7 @@ export function ProjectWorkspace({
       current = false;
       unsubscribe();
     };
-  }, [clock, loop, timeline.durationSamples]);
+  }, [clock, loop, timeline.durationSamples, timingOpen]);
 
   useEffect(() => {
     if (audioRef.current !== null) {
@@ -322,7 +347,7 @@ export function ProjectWorkspace({
     <select
       aria-label="Playback speed"
       value={practice.speed}
-      disabled={practicePending}
+      disabled={settingsDisabled}
       onChange={(event) =>
         void changePractice({ type: "settings", speed: Number(event.target.value) })
       }
@@ -384,7 +409,7 @@ export function ProjectWorkspace({
           simple={snapshot.project.activeView?.presentation.beginnerView ?? false}
           simplify={(beginnerView) => void changePractice({ type: "settings", beginnerView })}
           transpose={snapshot.project.activeView?.presentation.transposeSemitones ?? null}
-          pending={practicePending}
+          pending={settingsDisabled}
           shift={(transposeSemitones) =>
             void changePractice({ type: "settings", transposeSemitones })
           }
@@ -393,6 +418,10 @@ export function ProjectWorkspace({
           wordTools={
             content.lines.length > 0 && (
               <WordSync
+                onOpenChange={(value) => {
+                  if (value) practiceAudio.cancel();
+                  setTimingOpen(value);
+                }}
                 timingState={timing.state}
                 retryTiming={timing.retry}
                 api={api}
@@ -405,17 +434,42 @@ export function ProjectWorkspace({
           }
           edit={() => setEditing(true)}
           navigate={(direction) => navigate("chord", direction)}
-          source={<YouTubeSource api={api} onOpenSong={onOpenSong} />}
-          message={playbackError ?? practiceAudio.status}
+          source={
+            <YouTubeSource
+              api={api}
+              initialUrl={playback?.type === "media.source_unavailable" ? sourceUrl : ""}
+              onOpenSong={onOpenSong}
+            />
+          }
+          message={
+            playbackError ??
+            (practiceMessage && practiceMessage !== "Practice saved"
+              ? practiceMessage
+              : practiceAudio.status)
+          }
         />
       ) : (
         <>
+          {leaving && (
+            <dialog
+              ref={(node) => {
+                if (node && !node.open) node.showModal();
+              }}
+              onCancel={() => setLeaving(null)}
+              aria-label="Discard chord draft?"
+            >
+              <h2>Discard chord draft?</h2>
+              <p>Leaving the editor will discard your unsaved changes.</p>
+              <button onClick={() => setLeaving(null)}>Keep editing</button>
+              <button onClick={() => leaveEditor(leaving)}>Discard changes</button>
+            </dialog>
+          )}
           <header className="workspace-header">
-            <button onClick={onLibrary}>
+            <button onClick={() => leaveEditor("library")}>
               <ArrowLeft size={16} aria-hidden="true" />
               Library
             </button>
-            <button className="primary-button" onClick={() => setEditing(false)}>
+            <button className="primary-button" onClick={() => leaveEditor("player")}>
               <Disc3 size={16} aria-hidden="true" />
               {songTitle ? "Back to song" : "Song player"}
             </button>
@@ -667,7 +721,12 @@ export function ProjectWorkspace({
             </nav>
           )}
           <div className="studio-body" data-panel={songTitle ? panel : "All"}>
-            <ChordEditor clock={songTitle ? clock : undefined} api={api} snapshot={snapshot} />
+            <ChordEditor
+              onDraftChange={setDraftOpen}
+              clock={songTitle ? clock : undefined}
+              api={api}
+              snapshot={snapshot}
+            />
             <PracticeControls
               project={snapshot.project}
               pending={practicePending}

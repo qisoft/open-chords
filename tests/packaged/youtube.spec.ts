@@ -158,10 +158,12 @@ test("imports a requested live YouTube song into the editor", async () => {
     primary.on("pageerror", (error) => pageErrors.push(error.message));
     await primary.locator(".add-song").click();
     await primary.getByLabel("YouTube video URL").fill("https://youtu.be/" + videoId);
+    await primary.getByLabel("Find lyrics on LRCLIB and YouTube").check();
     await primary.getByRole("button", { name: "Open song", exact: true }).click();
     await expect(primary.getByRole("dialog", { name: "Song analysis" })).toBeVisible();
     await primary
       .locator(".workspace")
+      .or(primary.getByRole("dialog", { name: "Choose lyrics" }))
       .or(primary.getByRole("button", { name: "Open import log" }))
       .first()
       .waitFor({ timeout: 300000 });
@@ -183,6 +185,14 @@ test("imports a requested live YouTube song into the editor", async () => {
       }
       throw new Error("Live song import failed: " + message);
     }
+    const chooser = primary.getByRole("dialog", { name: "Choose lyrics" });
+    await expect(chooser).toBeVisible();
+    await chooser
+      .getByRole("list", { name: "Lyrics candidates" })
+      .getByRole("button")
+      .first()
+      .click({ timeout: 45000 });
+    await expect(chooser).toBeHidden();
     await primary.bringToFront();
     await primary.setViewportSize({ width: 1080, height: 800 });
     await expect(primary.locator(".timeline-chord").first()).toBeVisible();

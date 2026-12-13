@@ -125,7 +125,7 @@ test("named metadata commands persist safely while a remote player sender has no
     expect((await reopened.listYouTubeSources())[0]?.metadataObservations).toHaveLength(1);
     expect(reopened.listProjects()).toEqual([]);
   } finally {
-    service.close();
+    await service.close();
     await acquisition.close();
     await rm(root, { recursive: true, force: true });
   }
@@ -151,3 +151,40 @@ test("public acquisition summaries reject impossible lifecycle combinations", ()
   ])
     expect(AcquisitionJobSummarySchema.safeParse({ ...identity, ...fields }).success).toBe(true);
 });
+
+test.each(["cancel", "suspend", "close"])(
+  "interrupts song analysis and ignores late completion on %s",
+  async (mode) => {
+    const root = await mkdtemp(join(tmpdir(), "open-chords-song-interrupt-"));
+    const library = await openProjectLibrary({ stateRoot: root });
+    const network = await openNetworkMode(root);
+    const stopped = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<boolean>();
+    const service = new YouTubeService({
+      library,
+      network,
+      metadata: new YouTubeMetadata({ network }),
+      analyzeSong: async (_, signal) => {
+        signal.addEventListener("abort", () => stopped.resolve(), { once: true });
+        return finish.promise;
+      },
+    });
+    try {
+      const result = service.perform({ type: "analyze_song", projectId: "project_golden" });
+      const shutdown =
+        mode === "cancel"
+          ? service.perform({ type: "cancel_song" })
+          : mode === "close"
+            ? service.close()
+            : service.setSuspended(true);
+      await stopped.promise;
+      finish.resolve(true);
+      await expect(result).rejects.toThrow(/abort/i);
+      await shutdown;
+    } finally {
+      finish.resolve(false);
+      await service.close();
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+);

@@ -15,6 +15,7 @@ import { timingProgress } from "./use-karaoke-timing.ts";
 import type { WorkspaceLyricLine } from "./workspace-content.ts";
 
 type Props = {
+  onOpenChange: (open: boolean) => void;
   timingState: KaraokeTiming["state"] | undefined;
   retryTiming: () => void;
   api: OpenChordsDesktopApi;
@@ -26,9 +27,13 @@ type Props = {
 
 export function WordSync(props: Props) {
   const [open, setOpen] = useState(false);
+  const changeOpen = (value: boolean) => {
+    setOpen(value);
+    props.onOpenChange(value);
+  };
   const timed = props.lines.some((line) => line.tokens.some((token) => token.startSample !== null));
   return (
-    <Dialog.Root open={open} onOpenChange={setOpen}>
+    <Dialog.Root open={open} onOpenChange={changeOpen}>
       <Dialog.Trigger className="sync-words">
         <AudioLines size={16} aria-hidden="true" />
         {timed ? "Word timing" : "Sync words"}
@@ -45,7 +50,16 @@ export function WordSync(props: Props) {
               <X size={18} />
             </Dialog.Close>
           </header>
-          {open && <TimingPanel {...props} close={() => setOpen(false)} />}
+          {open && (
+            <TimingPanel
+              key={JSON.stringify([
+                props.snapshot.project.id,
+                props.snapshot.project.activeView?.lyricsAlignmentId,
+              ])}
+              {...props}
+              close={() => changeOpen(false)}
+            />
+          )}
         </Dialog.Popup>
       </Dialog.Portal>
     </Dialog.Root>
@@ -74,12 +88,13 @@ function TimingPanel({
     const next = choices.findIndex((line) => line.endSample! > pos);
     return next < 0 ? Math.max(0, choices.length - 1) : next;
   });
-  const line = choices[index];
+  const [capture, setCapture] = useState<WorkspaceLyricLine>();
+  const line = capture ?? choices[index];
   const [models, setModels] = useState<Extract<
     DesktopResponse,
     { type: "models.result" }
   > | null>();
-  const available = models === undefined ? null : !!models?.runtime.available;
+  const available = models === undefined ? null : !!models?.runtime?.available;
   const document = project.lyricsDocuments.find((doc) => doc.id === active?.lyricsDocumentId);
   const language = document && alignmentLanguage(document);
   const pack = models?.packs.find((item) => item.language === language);
@@ -153,12 +168,15 @@ function TimingPanel({
   async function start() {
     if (!line || !audio.current || !clock) return;
     setMessage("");
+    setCapture(line);
     setMarks([]);
+    setRecording(true);
     clock.seek(Math.max(0, line.startSample! - rate * 1.5));
     try {
       await audio.current.play();
-      setRecording(true);
     } catch {
+      setRecording(false);
+      setCapture(undefined);
       setMessage("Playback could not start. Check the recording.");
     }
   }
@@ -184,17 +202,34 @@ function TimingPanel({
         transaction: {
           id: "transaction_" + crypto.randomUUID().replaceAll("-", ""),
           parentTransactionId: layer?.transactions[active.editHistoryPosition - 1]?.id ?? null,
-          operations: line.tokens.map((token, i) => ({
-            type: "set_lyrics_timing",
-            alignmentId,
-            tokenId: token.id,
-            timing: {
-              state: "matched",
-              startSample: marks[i]!,
-              endSample: marks[i + 1]!,
-              assertion: { state: "asserted", reasonCodes: ["user_authored"], evidence: [] },
+          operations: [
+            {
+              type: "set_lyrics_line_timing",
+              alignmentId,
+              lineId: line.id,
+              timing: {
+                state: "matched",
+                startSample: line.startSample!,
+                endSample: line.endSample!,
+                assertion: { state: "asserted", reasonCodes: ["user_authored"], evidence: [] },
+              },
             },
-          })),
+            ...line.tokens.map((token, i) => ({
+              type: "set_lyrics_timing" as const,
+              alignmentId,
+              tokenId: token.id,
+              timing: {
+                state: "matched" as const,
+                startSample: marks[i]!,
+                endSample: marks[i + 1]!,
+                assertion: {
+                  state: "asserted" as const,
+                  reasonCodes: ["user_authored" as const],
+                  evidence: [],
+                },
+              },
+            })),
+          ],
         },
       });
       if (response.type === "desktop.error") setMessage(response.message);
@@ -229,7 +264,7 @@ function TimingPanel({
         ) : timingState === "failed" ? (
           <>
             <p>Word sync stopped before it could save the timings.</p>
-            <button disabled={recording || busy} onClick={retryTiming}>
+            <button disabled={recording || busy || marks.length > 0} onClick={retryTiming}>
               Retry sync
             </button>
           </>
@@ -274,7 +309,7 @@ function TimingPanel({
             timed lines.
           </p>
         )}
-        {!progress && available !== null && (
+        {!progress && available !== null && !recording && !busy && !marks.length && (
           <LyricsTiming
             quick
             available={available && !!pack?.installed && !recording && !busy && !downloading}
@@ -298,6 +333,7 @@ function TimingPanel({
               disabled={busy || recording}
               value={index}
               onChange={(event) => {
+                setCapture(undefined);
                 setIndex(Number(event.target.value));
                 setMarks([]);
                 setMessage("");

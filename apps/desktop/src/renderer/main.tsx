@@ -41,19 +41,22 @@ function App() {
     await projectStore?.open(id);
   };
   const archiveImport = useArchiveImport(api, openSong);
+  const analysisEpoch = useRef(0);
   const analyze = async (id: string) => {
     if (!api || analyzing) return;
+    const epoch = ++analysisEpoch.current;
     setAnalyzing(true);
     try {
       const response = await api.youtube.perform({ type: "analyze_song", projectId: id });
+      if (epoch !== analysisEpoch.current) return;
       await openSong(
         id,
         response.type === "youtube.result" ? response.songMessage : "Audio analysis failed.",
       );
     } catch {
-      await openSong(id, "Audio analysis failed.");
+      if (epoch === analysisEpoch.current) await openSong(id, "Audio analysis failed.");
     } finally {
-      setAnalyzing(false);
+      if (epoch === analysisEpoch.current) setAnalyzing(false);
     }
   };
   const importTool = (
@@ -131,7 +134,18 @@ function App() {
       </div>
     </details>
   );
-  if (analyzing) return <AnalysisScreen api={api} local />;
+  if (analyzing)
+    return (
+      <AnalysisScreen
+        api={api}
+        local
+        onCancel={() => {
+          analysisEpoch.current++;
+          void api.youtube.perform({ type: "cancel_song" });
+          setAnalyzing(false);
+        }}
+      />
+    );
   if (page === "library")
     return (
       <SongLibrary

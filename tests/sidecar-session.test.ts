@@ -576,3 +576,20 @@ it("rejects frames larger than one MiB before parsing JSON", () => {
     expect.objectContaining({ code: "frame_too_large" }),
   );
 });
+
+it("reports only validated karaoke stages after a verified handshake", async () => {
+  const [handshake, result] = successMessages();
+  const process = new FakeProcess(
+    [
+      handshake,
+      { type: "heartbeat", sequence: 1, nonce: request.nonce, progress: "voice" },
+      { ...result, sequence: 2 },
+    ],
+    2,
+  );
+  const client = createPromiseSidecarClient(launcherFor(process));
+  const stages: string[] = [];
+  await client.runSession({ ...request, onProgress: (stage) => stages.push(stage) });
+  expect(stages).toEqual(["voice"]);
+  await client.dispose();
+});

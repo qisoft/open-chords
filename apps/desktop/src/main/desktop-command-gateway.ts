@@ -687,7 +687,7 @@ export class DesktopCommandGateway {
             ...responseEnvelope(command),
             type: "models.result",
             offline: models.network.offline,
-            runtime: await models.getRuntime(),
+
             packs: [],
             ...(fusion ? { fusion } : {}),
           }),

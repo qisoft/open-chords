@@ -7,6 +7,8 @@ import { LyricsInputSchema, type LyricsInput } from "@open-chords/domain";
 import { Captions, Check, ExternalLink, Search } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
+import { songSearchTerms } from "./song-lyrics.tsx";
+
 export function LyricsSelection({
   api,
   snapshot,
@@ -26,8 +28,10 @@ export function LyricsSelection({
   const [pending, setPending] = useState(false);
   const [status, setStatus] = useState("");
   const [offline, setOffline] = useState<boolean | null>(null);
-  const [query, setQuery] = useState("");
-  const [videoId, setVideoId] = useState("");
+  const defaults = songSearchTerms(snapshot);
+  const [query, setQuery] = useState(defaults.query);
+  const [videoId, setVideoId] = useState(defaults.videoId);
+  const searchRevision = useRef(snapshot.projectRevisionId);
   const [candidates, setCandidates] = useState<LyricsCandidate[]>([]);
   const requestVersion = useRef(0);
   useEffect(() => {
@@ -50,6 +54,7 @@ export function LyricsSelection({
   }, [api]);
   async function network(action: Parameters<OpenChordsDesktopApi["lyrics"]["perform"]>[0]) {
     const version = ++requestVersion.current;
+    if (action.type === "search") searchRevision.current = snapshot.projectRevisionId;
     setPending(true);
     setStatus("Loading lyrics…");
     setCandidates([]);
@@ -255,7 +260,7 @@ export function LyricsSelection({
                         type: "select",
                         candidateId: candidate.id,
                         projectId: snapshot.project.id,
-                        expectedProjectRevisionId: snapshot.projectRevisionId,
+                        expectedProjectRevisionId: searchRevision.current,
                         language: candidate.language === "und" ? language : candidate.language,
                       })
                     }

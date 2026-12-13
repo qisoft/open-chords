@@ -732,7 +732,7 @@ static int launch(int argc, wchar_t** argv, const std::wstring& profile) {
   std::wstring command = quote(argv[separator + 1]);
   command += L" ";
   if (fusion) {
-    command += L"-IBu -X utf8 " + quote((expected_runtime_root / L"align.py").wstring());
+    command += L"-IBu -X utf8 " + quote((expected_runtime_root / L"entry.py").wstring());
     command += L" " + quote(workspace);
   } else {
     command += quote(L"--contained-workspace=" + workspace);

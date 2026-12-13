@@ -552,7 +552,17 @@ def _color_chord(value: dict[str, object], root: int, frames: np.ndarray,
     notes = np.roll(np.percentile(frames, 35, axis=0), -root)
     if notes[0] < 0.20 or np.count_nonzero(notes > 0.25) > 5:
         return
-    if notes[5] > 0.25 and notes[5] > 2 * max(notes[3], notes[4]) and notes[7] > 0.10:
+    # Compare complete altered triads against the ordinary fifth and third.
+    # Require each defining pitch to persist, including the seventh when present.
+    if min(notes[3], notes[6]) > max(0.26, 1.6 * max(notes[4], notes[7])):
+        value["quality"] = "diminished"
+        if max(notes[9], notes[10]) > 0.3:
+            value["quality"] = "diminished7" if notes[9] > notes[10] else "half_diminished"
+    elif min(notes[4], notes[8]) > max(0.26, 1.6 * max(notes[3], notes[7])):
+        value["quality"] = "augmented"
+    elif min(notes[2], notes[7]) > max(0.25, 2 * max(notes[3], notes[4], notes[5])):
+        value["quality"] = "sus2"
+    elif notes[5] > 0.25 and notes[5] > 2 * max(notes[3], notes[4]) and notes[7] > 0.10:
         value["quality"] = "sus4"
         if notes[10] > 0.35:
             value["extensions"] = ["7"]
@@ -635,6 +645,11 @@ def _harmony(samples: np.ndarray) -> list[dict[str, object]]:
             rhythm += 0.95 * np.minimum(bass, seventh)
         scores.append(prior + rhythm + blend * (sustained - rhythm)
                       + pedal_support + 1.4 * support + 2.3 * octave_support)
+    # A flattened fifth otherwise lets the minor third win as a false root.
+    # Require the bass and both upper voices, and penalize a natural fifth.
+    diminished = np.minimum.reduce([bass, np.roll(pad, -3, axis=1),
+                                     np.roll(pad, -6, axis=1)])
+    scores[1] += 5.0 * np.clip(diminished - fifth - 0.10, 0, 1)
     evidence = np.column_stack((*scores, np.full(len(energy), 1.37)))
     # A bass drop or drum fill may precede the next pitched attack.
     evidence[~tonal & (bass_level[:, 0] < mid_level[:, 0] * 0.08) & (mids.sum(axis=1) > 4), 24] += 0.55

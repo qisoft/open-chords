@@ -19,10 +19,12 @@ import { timeLabel } from "./song-player.tsx";
 import { chordLabel } from "./workspace-timeline.ts";
 
 export function ChordEditor({
+  onDraftChange,
   clock,
   api,
   snapshot,
 }: {
+  onDraftChange?: (value: boolean) => void;
   clock?: PlaybackClock | null | undefined;
   api: OpenChordsDesktopApi;
   snapshot: ProjectSnapshotResponse;
@@ -35,6 +37,10 @@ export function ChordEditor({
     [snapshot.project],
   );
   const [draft, setDraft] = useState<ReturnType<typeof createEditorDraft> | null>(null);
+  useLayoutEffect(() => {
+    onDraftChange?.(draft !== null);
+    return () => onDraftChange?.(false);
+  }, [draft, onDraftChange]);
   const [reviewing, setReviewing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);

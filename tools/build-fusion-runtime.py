@@ -53,7 +53,14 @@ def build(work, args):
     for item in ["README.md", "LICENSE", "NOTICE"]:
         if (kara / item).is_file():
             shutil.copyfile(kara / item, root / "kara" / item)
-    shutil.copyfile(SRC / "align.py", root / "align.py")
+    package_runtime(root, work)
+
+
+def package_runtime(root, work):
+    executable = root / "py" / ("python.exe" if WIN else "bin/python3.12")
+    for item in ["align.py", "entry.py"]:
+        shutil.copyfile(SRC / item, root / item)
+    shutil.copyfile(SRC.parent / "alignment/session.py", root / "session.py")
     # Resolve imports from the staged tree, independent of the build machine.
     probe = """
 import sys
@@ -74,24 +81,48 @@ assert torch.ones(3).sum().item() == 3
     smoke.unlink()
     if WIN:
         # Exercise the same AppContainer, Python entry point and private paths as playback.
-        worker = root / "align.py"
-        worker.write_text(probe)
+        worker = root / "entry.py"
+        setup = worker.read_text().split('if __name__ == "__main__":')[0]
+        worker.write_text(setup + """
+with tempfile.TemporaryFile() as fp:
+    fp.write(b"ok")
+assert tempfile.gettempdir() == str(Path.cwd() / "tmp")
+""" + probe)
         try:
             run("node", ROOT / "tools/probe-fusion-windows.mjs", root)
         finally:
-            shutil.copyfile(SRC / "align.py", worker)
+            shutil.copyfile(SRC / "entry.py", worker)
     dest = ROOT / "dist/fusion"
     dest.mkdir(parents=True, exist_ok=True)
-    total = sum(p.stat().st_size for p in root.rglob("*") if p.is_file())
+    if not WIN:
+        run(sys.executable, ROOT / "tools/sign-macos-analysis-runtime.py",
+            "--runtime-root", root, "--helper", "py/bin/python3.12")
+    files = {}
+    total = 0
+    for path in sorted(root.rglob("*")):
+        if path.is_file() and path != root / "runtime-info.json":
+            total += path.stat().st_size
+            with path.open("rb") as stream:
+                files[path.relative_to(root).as_posix()] = hashlib.file_digest(stream, "sha256").hexdigest()
+    manifest = json.dumps(files, ensure_ascii=True).encode("utf-8")
+    (root / "runtime-info.json").write_bytes(manifest)
+    sha = hashlib.sha256(manifest).hexdigest()
+    info = dict(platform=sys.platform, arch="x64" if WIN else "arm64", sha=sha,
+                bytes=total, worker=files["align.py"])
     tar = dest / "engine.tgz"
-    with tarfile.open(tar, "w:gz", compresslevel=2, dereference=True) as archive:
-        for folder in sorted(root.iterdir()):
-            archive.add(folder, arcname=folder.name)
-    with tar.open("rb") as stream:
-        sha = hashlib.file_digest(stream, "sha256").hexdigest()
-    revision = hashlib.sha256(Path(__file__).read_bytes() + (SRC / "requirements.txt").read_bytes()).hexdigest()
-    info = dict(revision=revision, platform=sys.platform, arch="x64" if WIN else "arm64", sha=sha,
-                bytes=total, worker=hashlib.sha256((root / "align.py").read_bytes()).hexdigest())
+    if WIN:
+        with tarfile.open(tar, "w:gz", compresslevel=2, dereference=True) as archive:
+            for folder in sorted(root.iterdir()):
+                archive.add(folder, arcname=folder.name)
+        with tar.open("rb") as stream:
+            info["archive"] = hashlib.file_digest(stream, "sha256").hexdigest()
+    else:
+        runtime = ROOT / "dist/fusion-runtime/open-chords-fusion"
+        if runtime.exists():
+            shutil.rmtree(runtime)
+        runtime.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(root, runtime)
+        tar.unlink(missing_ok=True)
     (dest / "manifest.json").write_text(json.dumps(info))
     print(info)
 

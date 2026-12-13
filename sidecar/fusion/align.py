@@ -6,22 +6,15 @@ from pathlib import Path
 import sys
 import unicodedata
 
-ROOT = Path(__file__).resolve().parent
 WORK = Path.cwd()
-sys.path.insert(0, str(ROOT / "kara/src"))
-sys.path.insert(0, str(ROOT / "deps"))
+MODELS = WORK / "models"
 import espeakng_loader
 if os.name == "nt":
-    # AppContainer supplies a private UTF-16 workspace path.
-    os.chdir(sys.argv[1])
-    WORK = Path.cwd()
-    os.environ["OMP_NUM_THREADS"] = "4"
-    os.environ["OPENBLAS_NUM_THREADS"] = "2"
     espeakng_loader.make_library_available()
 os.environ.update(
-    NLTK_DATA=str(ROOT / "nltk_data"),
+    NLTK_DATA=str(MODELS / "nltk_data"),
     HF_HUB_OFFLINE="1", HF_HUB_DISABLE_TELEMETRY="1",
-    ECHORA_KARA_LID_MODEL=str(ROOT / "lid.176.ftz"),
+    ECHORA_KARA_LID_MODEL=str(MODELS / "lid.176.ftz"),
     PHONEMIZER_ESPEAK_LIBRARY=espeakng_loader.get_library_path(),
     ESPEAK_DATA_PATH=espeakng_loader.get_data_path(),
     NUMBA_CACHE_DIR=str(WORK / "numba"),
@@ -39,7 +32,7 @@ def separate(mix):
     from demucs.states import load_model
     from demucs.apply import apply_model
 
-    path = ROOT / "955717e8-8726e21a.th"
+    path = MODELS / "955717e8-8726e21a.th"
     with path.open("rb") as stream:
         if hashlib.file_digest(stream, "sha256").hexdigest() != "8726e21a993978c7ba086d3872e7608d7d5bfca646ca4aca459ffda844faa8b4":
             raise ValueError("Invalid Demucs checkpoint")
@@ -94,7 +87,7 @@ def decode(logits, rows, vocabulary):
 def music(rows, tracks):
     from transformers import Wav2Vec2BertForCTC, Wav2Vec2BertProcessor
 
-    path = ROOT / "mrfakename"
+    path = MODELS / "mrfakename"
     processor = Wav2Vec2BertProcessor.from_pretrained(path, local_files_only=True)
     model = Wav2Vec2BertForCTC.from_pretrained(path, local_files_only=True).eval()
     vocab = json.loads((path / "vocab.json").read_text())
@@ -119,7 +112,7 @@ def echora(rows, language, folder):
     root = WORK / folder
     (root / "i.txt").write_text("".join(" ".join(row) + "\n" for row in rows))
     sys.argv = ["align", "--path_io", str(root), "--input_audio", str(root / "song.wav"),
-                "--input_text", "i.txt", "--model", "yohane", "--hf_model_path", str(ROOT / "hcxlabs"),
+                "--input_text", "i.txt", "--model", "yohane", "--hf_model_path", str(MODELS / "hcxlabs"),
                 "--label_rules", "v3-sung", "--lang", language, "--head_correct", "0",
                 "--tail_correct", "0", "--timing_offset_ms", "0", "--min_token_ms", "100",
                 "--min_letter_ms", "40", "--duration_pace_ratio", "0.9", "--vocal_activity_weight", "2.0",
@@ -151,7 +144,12 @@ def echora(rows, language, folder):
     return result
 
 
-def run():
+def run(cancelled, progress):
+    def stage(name):
+        if cancelled.is_set():
+            raise InterruptedError()
+        progress(name)
+
     request = json.loads((WORK / "request.json").read_text())
     rows = request["rows"]
     mix, rate = sf.read(WORK / "audio.wav", dtype="float32")
@@ -162,18 +160,17 @@ def run():
     mix = resample_poly(mix, 16000, rate)
     tracks = []
     for name in ("mix", "voice"):
-        print("stage:" + name, flush=True)
+        if name == "voice":
+            stage("voice")
         folder = WORK / name
         folder.mkdir()
         sf.write(folder / "song.wav", mix if name == "mix" else separate(tracks[0]), 16000)
         tracks.append(sf.read(folder / "song.wav", dtype="float32")[0])
-    print("stage:music", flush=True)
+    stage("music")
     w, vw = music(rows, tracks)
-    print("stage:echora", flush=True)
+    stage("echora")
     k = echora(rows, request["language"], "mix")
     vk = echora(rows, request["language"], "voice")
-    (WORK / "result.json").write_text(json.dumps(dict(w=w, k=k, vw=vw, vk=vk), allow_nan=False))
-
-
-if __name__ == "__main__":
-    run()
+    with (WORK / "prior.bin").open("rb") as stream:
+        prior = hashlib.file_digest(stream, "sha256").hexdigest()
+    return dict(w=w, k=k, vw=vw, vk=vk, prior=prior)

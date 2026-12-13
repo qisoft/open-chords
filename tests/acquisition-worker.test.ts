@@ -31,85 +31,107 @@ it("preserves the native startup timeout when the extractor makes no requests", 
   expect(broker.counters().requests).toBe(0);
 });
 
-it("runs the pinned worker's sole request handler with streaming and the real HTTP downloader", async () => {
-  const workspace = await mkdtemp(join(tmpdir(), "open-chords-acquisition-proof-"));
-  const media = Buffer.alloc(700_123, 37);
-  const page = JSON.stringify({
-    padding: "x".repeat(300_000),
-    url: "https://rr1---sn-abcd.googlevideo.com/videoplayback?id=abc123&itag=140&source=youtube&mime=audio%2Fmp4",
-  });
-  const destinations: string[] = [];
-  let pid: number | undefined;
-  const broker = new AcquisitionBroker({
-    videoId: "aqz-KE-bpKQ",
-    network: {
-      resolve: async () => ({ aliases: [], addresses: ["142.250.74.206"] }),
-      request: async ({ url }) => {
-        destinations.push(url.pathname);
-        if (url.pathname === "/watch")
-          return new Response(page, { headers: { "content-type": "text/html" } });
-        return new Response(media, {
-          headers: { "content-type": "audio/mp4", "content-length": String(media.length) },
-        });
-      },
-    },
-  });
-  const launcher = createUncontainedSpawnLauncherForProof({
-    executablePath:
-      process.env.OPEN_CHORDS_ACQUISITION_PYTHON ??
-      resolve(
-        "dist/acquisition-runtime/open-chords-acquisition",
-        process.platform === "win32" ? "open-chords-acquisition.exe" : "open-chords-acquisition",
-      ),
-    args: [
-      ...(process.env.OPEN_CHORDS_ACQUISITION_PYTHON
-        ? [resolve("sidecar/acquisition/entry.py")]
-        : []),
-      "--transport-proof",
-    ],
-    cwd: workspace,
-    env: {},
-    onSpawn: (value) => {
-      pid = value;
-    },
-  });
-  try {
-    const result = await runAcquisitionSession({
+it.each([false, true])(
+  "streams through the pinned HTTP downloader (chunked=%s)",
+  async (chunked) => {
+    const workspace = await mkdtemp(join(tmpdir(), "open-chords-acquisition-proof-"));
+    const media = Buffer.alloc(chunked ? 130 * 1024 * 1024 : 700_123, 37);
+    const page = JSON.stringify({
+      chunked,
+      padding: "x".repeat(300_000),
+      url: "https://rr1---sn-abcd.googlevideo.com/videoplayback?id=abc123&itag=140&source=youtube&mime=audio%2Fmp4",
+    });
+    const destinations: string[] = [];
+    let pid: number | undefined;
+    const broker = new AcquisitionBroker({
       videoId: "aqz-KE-bpKQ",
-      broker,
-      proof: true,
-      launch: (signal) =>
-        launcher.launch(
-          parseSidecarSessionRequest({
-            jobId: "acquisition-proof",
-            requestId: "acquisition-proof",
-            nonce: "native-launch",
-            manifestHash: "a".repeat(64),
-            timeoutMs: 15000,
-          }),
-          signal,
-        ),
-    });
-    expect(result).toMatchObject({
-      proof: true,
-      artifact: {
-        path: "media.bin",
-        bytes: media.length,
-        sha256: createHash("sha256").update(media).digest("hex"),
+      network: {
+        resolve: async () => ({ aliases: [], addresses: ["142.250.74.206"] }),
+        request: async ({ url, headers }) => {
+          destinations.push(url.pathname);
+          if (url.pathname === "/watch")
+            return new Response(page, { headers: { "content-type": "text/html" } });
+          if (chunked) {
+            const range = /^bytes=(\d+)-(\d+)$/.exec(headers["range"] ?? "");
+            if (!range) throw new Error("Missing range");
+            const start = Number(range[1]),
+              end = Math.min(media.length - 1, Number(range[2]));
+            return new Response(media.subarray(start, end + 1), {
+              status: 206,
+              headers: {
+                "content-type": "audio/mp4",
+                "content-length": String(end - start + 1),
+                "content-range": `bytes ${start}-${end}/${media.length}`,
+              },
+            });
+          }
+          return new Response(media, {
+            headers: { "content-type": "audio/mp4", "content-length": String(media.length) },
+          });
+        },
       },
     });
-    expect(await readFile(join(workspace, "media.bin"))).toEqual(media);
-    expect(destinations).toEqual(["/watch", "/videoplayback"]);
-    expect(broker.counters()).toMatchObject({
-      activeStreams: 0,
-      responseBytes: Buffer.byteLength(page) + media.length,
+    const launcher = createUncontainedSpawnLauncherForProof({
+      executablePath:
+        process.env.OPEN_CHORDS_ACQUISITION_PYTHON ??
+        resolve(
+          "dist/acquisition-runtime/open-chords-acquisition",
+          process.platform === "win32" ? "open-chords-acquisition.exe" : "open-chords-acquisition",
+        ),
+      args: [
+        ...(process.env.OPEN_CHORDS_ACQUISITION_PYTHON
+          ? [resolve("sidecar/acquisition/entry.py")]
+          : []),
+        "--transport-proof",
+      ],
+      cwd: workspace,
+      env: {},
+      onSpawn: (value) => {
+        pid = value;
+      },
     });
-    expect(() => process.kill(pid!, 0)).toThrow(/ESRCH|kill/u);
-  } finally {
-    await broker.close();
-    await rm(workspace, { recursive: true, force: true });
-  }
-}, 20000);
+    try {
+      const result = await runAcquisitionSession({
+        videoId: "aqz-KE-bpKQ",
+        broker,
+        proof: true,
+        launch: (signal) =>
+          launcher.launch(
+            parseSidecarSessionRequest({
+              jobId: "acquisition-proof",
+              requestId: "acquisition-proof",
+              nonce: "native-launch",
+              manifestHash: "a".repeat(64),
+              timeoutMs: chunked ? 120000 : 15000,
+            }),
+            signal,
+          ),
+      });
+      expect(result).toMatchObject({
+        proof: true,
+        artifact: {
+          path: "media.bin",
+          bytes: media.length,
+          sha256: createHash("sha256").update(media).digest("hex"),
+        },
+      });
+      expect(destinations[0]).toBe("/watch");
+      expect(destinations.slice(1).every((path) => path === "/videoplayback")).toBe(true);
+      expect(destinations.length).toBeGreaterThan(chunked ? 16 : 1);
+      expect(destinations.length).toBeLessThan(chunked ? 120 : 3);
+      expect((await readFile(join(workspace, "media.bin"))).equals(media)).toBe(true);
+      expect(broker.counters()).toMatchObject({
+        activeStreams: 0,
+        responseBytes: Buffer.byteLength(page) + media.length,
+      });
+      expect(() => process.kill(pid!, 0)).toThrow(/ESRCH|kill/u);
+    } finally {
+      await broker.close();
+      await rm(workspace, { recursive: true, force: true });
+    }
+  },
+  130000,
+);
 
 it.each(["truncated", "network_failure"] as const)(
   "retries a %s progressive transfer through the broker",

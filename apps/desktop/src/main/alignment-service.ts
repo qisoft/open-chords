@@ -40,6 +40,7 @@ export async function openAlignmentService(options: Options) {
   const pending = new Set<string>();
   let closed = false;
   let suspended = false;
+  let generation = 0;
   function launch(jobId: string) {
     if (running.has(jobId) || pending.has(jobId)) return;
     pending.add(jobId);
@@ -92,6 +93,7 @@ export async function openAlignmentService(options: Options) {
         throw new AlignmentServiceError("busy", "Alignment is interrupted by system sleep");
       if (closed)
         throw new AlignmentServiceError("capability_unavailable", "Alignment service is closed");
+      const requested = generation;
       const action = AlignmentActionSchema.parse(raw);
       const snapshot = await options.library.getSnapshot(action.projectId);
       if (!snapshot)
@@ -105,6 +107,8 @@ export async function openAlignmentService(options: Options) {
           throw new AlignmentServiceError("stale_revision", "The selected lyrics changed.");
         const range = await options.library.getProjectRange(project.id);
         const source = await options.media.getAnalysisSource(project.id);
+        if (requested !== generation || closed || suspended)
+          throw new AlignmentServiceError("busy", "Karaoke request interrupted");
         const input =
           range && karaokeInput(project, source.canonicalAudioFingerprint, range.startSourceSample);
         const timing = input
@@ -176,6 +180,7 @@ export async function openAlignmentService(options: Options) {
       return status(action.projectId);
     },
     async dispose() {
+      generation++;
       closed = true;
       pending.clear();
       try {
@@ -185,6 +190,7 @@ export async function openAlignmentService(options: Options) {
       }
     },
     async setSuspended(value: boolean) {
+      generation++;
       suspended = value;
       pending.clear();
       await Promise.all([jobs.interrupt(), karaoke.interrupt()]);

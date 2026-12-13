@@ -9,9 +9,11 @@ const stages = {
 };
 export function AnalysisScreen({
   api,
+  onCancel,
   local = false,
 }: {
   api: OpenChordsDesktopApi;
+  onCancel: () => void;
   local?: boolean;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -84,7 +86,10 @@ export function AnalysisScreen({
   return (
     <dialog
       ref={dialog}
-      onCancel={(event) => event.preventDefault()}
+      onCancel={(event) => {
+        event.preventDefault();
+        onCancel();
+      }}
       className="analysis-screen"
       aria-label="Song analysis"
     >
@@ -112,6 +117,9 @@ export function AnalysisScreen({
           ))}
         </div>
       )}
+      <button className="analysis-cancel" onClick={onCancel}>
+        Cancel
+      </button>
     </dialog>
   );
 }

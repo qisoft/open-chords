@@ -40,6 +40,7 @@ export function buildWorkspaceContent(project: ProjectContract) {
       id: line.id,
       text: document!.text.slice(line.startOffset, line.endOffset),
       ...(lineMatch?.state === "matched" &&
+      !lineMatch.assertion.reasonCodes.includes("user_authored") &&
       tokens.length > 0 &&
       document!.suppliedTimingKind === "line" &&
       !alignment?.provenance &&

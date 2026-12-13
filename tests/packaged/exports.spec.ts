@@ -193,6 +193,7 @@ test("installed application generates golden projections and reopens durable Exp
         const page = context
           .pages()
           .find((candidate) => candidate.url().startsWith("open-chords://"))!;
+        await page.locator('.song-entry[data-project-id="project_golden"]').click();
         await page.getByRole("button", { name: "Export Project", exact: true }).click();
         await expect(page.getByText("score.json", { exact: true })).toBeVisible();
         await expect(page.getByText("song.ocarchive", { exact: true })).toBeVisible();

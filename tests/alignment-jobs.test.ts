@@ -991,3 +991,18 @@ it("bounds repeated words by their supplied lines before acoustic alignment", ()
   expect(windows[0]!.endSample).toBe(windows[1]!.startSample);
   expect(windows[1]!.startSample).toBe(Math.round(p.sampleRate * 0.08));
 });
+
+it("does not fence untimed subtitle words between consecutive cues", () => {
+  const p = addLyricsDocument(
+    project(),
+    {
+      format: "srt",
+      language: "en",
+      text: "1\n00:00:00,010 --> 00:00:00,080\nOne\nTwo\n\n2\n00:00:00,080 --> 00:00:00,100\nThree",
+    },
+    "lyrics_multiline",
+  );
+  expect(alignmentWindows(p, p.lyricsDocuments.at(-1)!, p.activeView!.analysisRevisionId)).toEqual(
+    [],
+  );
+});
