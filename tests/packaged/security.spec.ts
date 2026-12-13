@@ -1770,7 +1770,10 @@ for (const { adoptOfflineMedia, wholeSource, nativeSaved, replaces } of [
           projectId: created.projectId,
           importedCopy: false,
           offlineMedia: wholeSource
-            ? { state: "cached", verification: "snapshot_fingerprint" }
+            ? {
+                state: adoptOfflineMedia ? "already_cached" : "cached",
+                verification: "archive_attested",
+              }
             : { state: "blocked", reason: "unverifiable_for_known_source" },
         },
       },
@@ -1791,7 +1794,7 @@ for (const { adoptOfflineMedia, wholeSource, nativeSaved, replaces } of [
       expect(entry).toMatchObject({
         byteSize: rangeBytes.length,
         sha256: hash,
-        verification: "snapshot_fingerprint",
+        verification: "archive_attested",
         origin: { kind: "portable_project_archive", archiveManifestHash: archive.manifestHash },
         range: {
           sourceId: source.id,
@@ -1802,12 +1805,10 @@ for (const { adoptOfflineMedia, wholeSource, nativeSaved, replaces } of [
           endSourceSample,
         },
       });
-      if (adoptOfflineMedia)
-        expect(entry).toEqual({
-          ...entries[0],
-          createdAt: entry.createdAt,
-          verification: "snapshot_fingerprint",
-        });
+      if (adoptOfflineMedia) {
+        expect(entry).toEqual(entries[0]);
+        expect(await proofTreeHashes(join(state, "offline-media-cache"))).toEqual(cacheTree);
+      }
       expect(await afterRepeatCache.read(entry.id)).toEqual(rangeBytes);
       expect(await proofTreeHashes(join(state, "offline-media-cache"))).toEqual({
         [`${entry.id}.pcm`]: hash.slice("sha256:".length),
@@ -1828,20 +1829,20 @@ for (const { adoptOfflineMedia, wholeSource, nativeSaved, replaces } of [
     const finalLibrary = await openProjectLibrary({ stateRoot: state });
     expect(await finalLibrary.readProject(created.projectId)).toEqual(imported);
     expect(await proofTreeHashes(finalLibrary.activeRoot)).toEqual(tree);
-    const verifiedCacheReplays: unknown[] = [];
+    const archiveCacheReplays: unknown[] = [];
     if (wholeSource) {
-      for (const adoptVerifiedMedia of [true, false]) {
+      for (const adoptRepeatedMedia of [true, false]) {
         const replay = await inspectInstalled(
           state,
           `(async () => {
-            const response = await window.openChords.archives.import({ adoptOfflineMedia: ${String(adoptVerifiedMedia)} });
+            const response = await window.openChords.archives.import({ adoptOfflineMedia: ${String(adoptRepeatedMedia)} });
             const offline = (await window.openChords.youtube.perform({ type: "status" })).offline;
             return { response, offline };
           })()`,
           installedSystemEnvironment(),
           installedArchiveOpenDriver(target),
         );
-        verifiedCacheReplays.push(replay);
+        archiveCacheReplays.push(replay);
         expect(replay).toMatchObject({
           response: {
             type: "archives.import_result",
@@ -1849,8 +1850,8 @@ for (const { adoptOfflineMedia, wholeSource, nativeSaved, replaces } of [
               state: "already_present",
               projectId: created.projectId,
               importedCopy: false,
-              offlineMedia: adoptVerifiedMedia
-                ? { state: "already_cached", verification: "snapshot_fingerprint" }
+              offlineMedia: adoptRepeatedMedia
+                ? { state: "already_cached", verification: "archive_attested" }
                 : { state: "declined" },
             },
           },
@@ -1905,7 +1906,7 @@ for (const { adoptOfflineMedia, wholeSource, nativeSaved, replaces } of [
           expect(JSON.stringify(nativeSaveResult).includes(value)).toBe(false);
         expect(JSON.stringify(result).includes(value)).toBe(false);
         expect(JSON.stringify(repeated).includes(value)).toBe(false);
-        expect(JSON.stringify(verifiedCacheReplays).includes(value)).toBe(false);
+        expect(JSON.stringify(archiveCacheReplays).includes(value)).toBe(false);
         expect(document.includes(value)).toBe(false);
         expect(archive.archive.includes(Buffer.from(value))).toBe(false);
       }
@@ -2232,9 +2233,14 @@ for (const firstOutcome of ["cancel", "refusal"] as const) {
       id: opened.projectId,
       durationSamples: 4,
       sampleRate: 48000,
-      analysisRevisions: [],
-      editLayers: [],
-      activeView: null,
+      analysisRevisions: [{ projectId: opened.projectId }],
+    });
+    const analyzed = project.envelope.payload;
+    expect(analyzed.editLayers).toHaveLength(1);
+    expect(analyzed.activeView).toMatchObject({
+      analysisRevisionId: analyzed.analysisRevisions[0]!.id,
+      editLayerId: analyzed.editLayers[0]!.id,
+      editHistoryPosition: 0,
     });
     expect(project.records.projectRange).toMatchObject({
       startSourceSample: 0,
@@ -2269,6 +2275,15 @@ for (const firstOutcome of ["cancel", "refusal"] as const) {
     expect(readFileSync(path)).toEqual(original);
     expect(readFileSync(firstPath)).toEqual(firstBytes);
   });
+}
+
+function openInstalledProject(projectId: string) {
+  return `await (async () => {const libraryDeadline = Date.now() + 10000;
+  while (Date.now() < libraryDeadline) {
+    const entry = [...document.querySelectorAll(".song-entry")].find(button => button.dataset.projectId === ${JSON.stringify(projectId)});
+    if (entry) { entry.click(); return; }
+    await new Promise(resolve => setTimeout(resolve, 25));
+  } throw new Error("Project was not listed in Library"); })();`;
 }
 
 test("installed native local file refusals precede a durable offline Project", async () => {
@@ -2434,6 +2449,7 @@ test("installed native local file refusals precede a durable offline Project", a
   const playback = await inspectInstalled(
     state,
     `(async () => {
+      ${openInstalledProject(created.projectId)}
       const deadline = Date.now() + 10000;
       while (Date.now() < deadline) {
         const audio = document.querySelector("audio");
@@ -2532,7 +2548,8 @@ test("installed local Source refusals and matching relink preserve Project revis
     const result = await inspectInstalled(
       state,
       `(async () => {
-        const deadline = Date.now() + 10000;
+        ${openInstalledProject(created.projectId)}
+      const deadline = Date.now() + 10000;
         let alert;
         while (Date.now() < deadline) {
           const candidate = document.querySelector('.source-status[role="alert"]');
@@ -2617,7 +2634,8 @@ test("installed local Source refusals and matching relink preserve Project revis
         inspectInstalled(
           state,
           `(async () => {
-          const deadline = Date.now() + 10000;
+          ${openInstalledProject(created.projectId)}
+      const deadline = Date.now() + 10000;
           while (Date.now() < deadline) {
             const alert = document.querySelector('.source-status[role="alert"]');
             if (alert?.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) break;
@@ -2736,6 +2754,7 @@ test("installed local Source refusals and matching relink preserve Project revis
     const playback = await inspectInstalled(
       state,
       `(async () => {
+      ${openInstalledProject(created.projectId)}
       const deadline = Date.now() + 10000;
       while (Date.now() < deadline) {
         const audio = document.querySelector("audio");
