@@ -37,7 +37,10 @@ export function LyricsSelection({
     return () => onDirty(false);
   }, [dirty, onDirty]);
   const [pending, setPending] = useState(false);
-  const [saving, setSaving] = useState(false);
+  const [sending, setSaving] = useState(false);
+  const [submitted, setSubmitted] = useState<string>();
+  const saving = sending || submitted === snapshot.projectRevisionId;
+  const [candidateLanguage, setCandidateLanguage] = useState("und");
   useLayoutEffect(() => {
     onSaving(saving);
     return () => onSaving(false);
@@ -91,6 +94,8 @@ export function LyricsSelection({
             : "No lyrics found. You can paste your own text.",
         );
       } else if (result.projectRevisionId) {
+        if (result.projectRevisionId !== searchRevision.current)
+          setSubmitted(searchRevision.current);
         setDirty(false);
         setStatus("Lyrics saved");
         setOpen(false);
@@ -118,6 +123,8 @@ export function LyricsSelection({
       });
       setStatus(result.type === "desktop.error" ? result.message : "Lyrics saved");
       if (result.type !== "desktop.error") {
+        if (result.projectRevisionId !== snapshot.projectRevisionId)
+          setSubmitted(snapshot.projectRevisionId);
         setDirty(false);
         setText("");
         setOpen(false);
@@ -291,6 +298,17 @@ export function LyricsSelection({
               </button>
             </div>
           </details>
+          {candidates.some((candidate) => candidate.language === "und") && (
+            <label>
+              Language for results without a language tag
+              <input
+                maxLength={35}
+                placeholder="Auto-detect"
+                value={candidateLanguage === "und" ? "" : candidateLanguage}
+                onChange={(event) => setCandidateLanguage(event.target.value || "und")}
+              />
+            </label>
+          )}
           {candidates.length > 0 && (
             <ul aria-label="Lyrics candidates">
               {candidates.map((candidate) => (
@@ -307,7 +325,8 @@ export function LyricsSelection({
                         candidateId: candidate.id,
                         projectId: snapshot.project.id,
                         expectedProjectRevisionId: searchRevision.current,
-                        language: candidate.language === "und" ? language : candidate.language,
+                        language:
+                          candidate.language === "und" ? candidateLanguage : candidate.language,
                       })
                     }
                   >

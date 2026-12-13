@@ -81,10 +81,14 @@ export function isLyricAnnotation(text: string) {
 export function alignmentLanguage(document: Pick<LyricsDocument, "language" | "text">) {
   const language = document.language.split("-")[0];
   if (language !== "und") return language;
-  const letters = document.text.match(/\p{L}/gu)?.length ?? 0;
+  const lyrics = document.text
+    .split("\n")
+    .filter((line) => !isLyricAnnotation(line))
+    .join("\n");
+  const letters = lyrics.match(/\p{L}/gu)?.length ?? 0;
   if (!letters) return undefined;
-  const russian = document.text.match(/[\u0430-\u044f\u0451]/giu)?.length ?? 0;
-  const english = document.text.match(/[a-z]/giu)?.length ?? 0;
+  const russian = lyrics.match(/[\u0430-\u044f\u0451]/giu)?.length ?? 0;
+  const english = lyrics.match(/[a-z]/giu)?.length ?? 0;
   if (russian / letters > 0.7) return "ru";
   if (english / letters > 0.9) return "en";
   return undefined;

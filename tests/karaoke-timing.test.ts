@@ -263,6 +263,17 @@ it("propagates a manual boundary through conflicting automatic neighbors", () =>
   ]);
 });
 
+it("detects the singing language independently of section labels", () => {
+  const project = fixture(
+    "[00:00.01][\u041f\u0440\u0438\u043f\u0435\u0432]\n[00:00.20]Hello hello",
+  );
+  const doc = project.lyricsDocuments.at(-1)!;
+  doc.language = "und";
+  expect(karaokeInput(project, "audio", 0)?.language).toBe("en");
+  doc.language = "ru";
+  expect(karaokeInput(project, "audio", 0)?.language).toBe("ru");
+});
+
 it("leaves annotations out of both timing engines without moving adjacent results", async () => {
   const p = fixture("[00:00.01]Hello hello\n[00:00.15][Chorus]\n[00:00.20]Hello again");
   const input = karaokeInput(p, "audio", 0)!;

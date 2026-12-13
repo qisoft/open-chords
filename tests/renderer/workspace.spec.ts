@@ -1374,11 +1374,35 @@ test("lyrics text selection and correction persist through the actual desktop ca
     await expect(page.getByRole("textbox", { name: "Lyrics text" })).toHaveValue(
       "Only these words\nOnly these words",
     );
+    // Hold the first change notification until the mutation has been acknowledged.
+    await application.evaluate(({ BrowserWindow }, channel) => {
+      const contents = BrowserWindow.getAllWindows()[0]!.webContents;
+      const send = contents.send.bind(contents);
+      contents.send = (name, ...args: unknown[]) => {
+        if (name === channel) {
+          contents.send = send;
+          Object.defineProperty(globalThis, "resumeLyricsEvent", {
+            value: () => send(name, ...args),
+            configurable: true,
+          });
+          return;
+        }
+        send(name, ...args);
+      };
+    }, DESKTOP_IPC_CHANNELS.projectChanged);
     await page.getByRole("button", { name: "Save new Lyrics Document" }).click();
     await expect(page.getByRole("status", { name: "Lyrics selection status" })).toHaveText(
       "Lyrics saved",
     );
+    await expect(page.locator(".lyrics-controls .lyrics-timing")).toHaveAttribute("inert", "");
+    await expect(page.getByRole("button", { name: "Choose lyrics" })).toBeDisabled();
+    await application.evaluate(() => {
+      const resume: unknown = Reflect.get(globalThis, "resumeLyricsEvent");
+      if (typeof resume !== "function") throw Error("Missing lyrics event");
+      resume();
+    });
     await expect(page.locator(".lyrics-viewport")).toContainText("Only these words");
+    await expect(page.locator(".lyrics-controls .lyrics-timing")).not.toHaveAttribute("inert", "");
     await application.close();
     application = await launch(stateRoot);
     page = await application.firstWindow();

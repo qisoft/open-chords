@@ -1,15 +1,29 @@
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, symlink, readFile, rm, writeFile, rename } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 
 import { afterEach, expect, it, vi } from "vitest";
 
 import { FusionStore } from "../apps/desktop/src/main/fusion-store.ts";
 import { openNetworkMode } from "../apps/desktop/src/main/network-mode.ts";
+const afterMarkerWrite = vi.hoisted(() => vi.fn<(path: string) => Promise<void>>());
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const fs = await importOriginal<typeof import("node:fs/promises")>();
+  return {
+    ...fs,
+    async writeFile(...args: Parameters<typeof fs.writeFile>) {
+      await fs.writeFile(...args);
+      if (typeof args[0] === "string" && args[0].includes(".installed-"))
+        await afterMarkerWrite(args[0]);
+    },
+  };
+});
+
 const digest = (bytes: string | Buffer) => createHash("sha256").update(bytes).digest("hex");
 const roots: string[] = [];
 afterEach(async () => {
+  afterMarkerWrite.mockReset();
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
   for (const path of roots.splice(0)) await rm(path, { recursive: true, force: true });
@@ -213,4 +227,64 @@ it("checks asset parents again after waiting for a download", async () => {
   await store.idle();
   expect(store.info.state).toBe("failed");
   expect(await readFile(join(outside, "sample"), "utf8")).toBe("private");
+});
+
+it.each(["link", "directory", "root"])(
+  "rejects a staging %s swap during Fusion publication",
+  async (kind) => {
+    const { root, store } = await fixture();
+    vi.stubGlobal("fetch", async () => new Response("abcdef"));
+    const outside = join(root, "unrelated");
+    await mkdir(join(outside, "deps"), { recursive: true });
+    await writeFile(join(outside, "deps", "protected"), "private");
+    await writeFile(join(outside, "installed"), "original");
+    let swapped = false;
+    afterMarkerWrite.mockImplementationOnce(async (marker) => {
+      if (kind === "root") {
+        const moved = join(root, "moved");
+        await rename(store.root, moved);
+        await mkdir(store.root);
+        await rename(join(moved, "staging"), store.stage);
+      } else {
+        // Preserve the temporary marker so a missing file cannot mask a
+        // missing identity check when installation resumes.
+        await rename(marker, join(outside, basename(marker)));
+        await rename(store.stage, join(root, "initial"));
+        if (kind === "directory") await rename(outside, store.stage);
+        else await symlink(outside, store.stage, process.platform === "win32" ? "junction" : "dir");
+      }
+      swapped = true;
+    });
+    await store.action("install");
+    await store.idle();
+    expect(swapped).toBe(true);
+    expect(afterMarkerWrite).toHaveBeenCalledOnce();
+    expect(store.info.state).toBe("failed");
+    const protectedRoot = kind === "directory" ? store.stage : outside;
+    expect(await readFile(join(protectedRoot, "deps", "protected"), "utf8")).toBe("private");
+    expect(await readFile(join(protectedRoot, "installed"), "utf8")).toBe("original");
+    await expect(readFile(join(store.active, "installed"))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+  },
+);
+
+it("leaves legacy staging files inert and publishes only manifest assets to jobs", async () => {
+  const { root, store, runtime } = await fixture();
+  await mkdir(join(store.stage, "py"), { recursive: true });
+  await writeFile(join(store.stage, "py", "private"), "untouched");
+  await writeFile(join(store.stage, "sample"), "abcdef");
+  await writeFile(join(store.stage, "installed"), "outdated");
+  await store.action("install");
+  await store.idle();
+  expect(store.info.state).toBe("ready");
+  expect(await readFile(join(store.active, "py", "private"), "utf8")).toBe("untouched");
+  const lease = store.acquire()!;
+  const job = join(root, "job");
+  await lease.stageInputs(runtime, job, new AbortController().signal);
+  lease.release();
+  expect(await readFile(join(job, "models", "sample"), "utf8")).toBe("abcdef");
+  await expect(readFile(join(job, "models", "py", "private"))).rejects.toMatchObject({
+    code: "ENOENT",
+  });
 });

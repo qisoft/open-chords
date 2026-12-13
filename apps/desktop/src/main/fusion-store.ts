@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
-import { createHash } from "node:crypto";
-import { constants, createReadStream, createWriteStream } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { constants, createReadStream, createWriteStream, lstatSync, renameSync } from "node:fs";
 import { copyFile, mkdir, lstat, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
@@ -44,6 +44,18 @@ async function checkDirectory(path: string, create = false): Promise<boolean> {
   if (!stat) return false;
   if (!stat.isDirectory()) throw Error("Invalid Fusion directory");
   return true;
+}
+
+// Reject a replacement directory even when it is a real directory. Call the
+// guard immediately before a mutation, without yielding between checks.
+function directoryGuard(path: string) {
+  const original = lstatSync(path, { bigint: true });
+  if (!original.isDirectory()) throw Error("Invalid Fusion directory");
+  return () => {
+    const current = lstatSync(path, { bigint: true });
+    if (!current.isDirectory() || current.dev !== original.dev || current.ino !== original.ino)
+      throw Error("Fusion directory changed during installation");
+  };
 }
 
 async function assetParents(base: string, name: string, create = false) {
@@ -396,15 +408,25 @@ export class FusionStore {
     return this.task;
   }
   private async install(signal: AbortSignal) {
+    const checkRoot = directoryGuard(this.root);
     await checkDirectory(this.stage, true);
+    checkRoot();
+    const checkStage = directoryGuard(this.stage);
+    const checkInstallation = () => {
+      checkRoot();
+      checkStage();
+      signal.throwIfAborted();
+    };
     let completed = 0;
     for (const file of this.files) {
       signal.throwIfAborted();
       const path = join(this.stage, file.name);
       await this.stageParent(file);
+      checkInstallation();
       if ((await size(path)) >= file.bytes && (await hash(path, signal)) !== file.sha) {
         await this.stageParent(file);
-        await clear(path);
+        checkInstallation();
+        await rm(path, { force: true });
       }
       if (!(await size(path))) {
         for (const base of [this.active, join(homedir(), ".local/share/open-chords/karaoke-v1")]) {
@@ -415,6 +437,7 @@ export class FusionStore {
           ) {
             await this.stageParent(file);
             await size(path);
+            checkInstallation();
             await copyFile(source, path, constants.COPYFILE_FICLONE);
             break;
           }
@@ -428,11 +451,15 @@ export class FusionStore {
           (n) => {
             this.info.received = completed + n;
           },
-          () => this.stageParent(file),
+          async () => {
+            await this.stageParent(file);
+            checkInstallation();
+          },
         );
       if ((await hash(path, signal)) !== file.sha) {
         await this.stageParent(file);
-        await clear(path);
+        checkInstallation();
+        await rm(path, { force: true });
         throw Error("model integrity");
       }
       completed += file.bytes;
@@ -441,19 +468,28 @@ export class FusionStore {
     this.info.state = "preparing";
     await this.verifyPackage(signal);
     await this.checkDirectories();
-    // Migrate old staging trees without ever running user-writable Python code.
-    for (const name of ["py", "deps", "kara", "align.py", "installed"])
-      await clear(join(this.stage, name));
-    await writeFile(join(this.stage, "installed"), this.revision, { flag: "wx", mode: 0o600 });
-    signal.throwIfAborted();
+    // The launcher copies only manifest assets. Leave any legacy runtime
+    // files inert rather than recursively deleting descendants of staging.
+    // Replace a stale marker atomically without following its destination.
+    const marker = join(this.stage, ".installed-" + randomUUID());
+    checkInstallation();
+    await writeFile(marker, this.revision, { flag: "wx", mode: 0o600 });
+    checkInstallation();
+    renameSync(marker, join(this.stage, "installed"));
+    checkInstallation();
     await clear(this.previous);
-    if (await exists(this.active)) await rename(this.active, this.previous);
+    const hadActive = await checkDirectory(this.active);
+    checkInstallation();
+    if (hadActive) renameSync(this.active, this.previous);
     try {
-      await rename(this.stage, this.active);
+      checkInstallation();
+      renameSync(this.stage, this.active);
     } catch (error) {
-      if (await exists(this.previous)) await rename(this.previous, this.active);
+      checkRoot();
+      if (hadActive) renameSync(this.previous, this.active);
       throw error;
     }
+    checkRoot();
     await clear(this.previous);
   }
 }
