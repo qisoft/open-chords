@@ -72,6 +72,12 @@ export function resolveLyricsAnchors(project: ProjectContract): LyricsAnchor[] {
   );
 }
 
+// Match the annotation rule in sidecar/alignment/worker.py.
+export function isLyricAnnotation(text: string) {
+  const value = text.trim();
+  return value.startsWith("[") && value.endsWith("]");
+}
+
 export function alignmentLanguage(document: Pick<LyricsDocument, "language" | "text">) {
   const language = document.language.split("-")[0];
   if (language !== "und") return language;

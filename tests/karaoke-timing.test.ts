@@ -21,10 +21,13 @@ import { openModelStore } from "../apps/desktop/src/main/model-store.ts";
 import { openProjectLibrary } from "../apps/desktop/src/main/project-library.ts";
 import { parseSidecarSessionResult } from "../apps/desktop/src/main/sidecar-session.ts";
 import { withCorrectedWords } from "../apps/desktop/src/renderer/use-karaoke-timing.ts";
-import { buildWorkspaceContent } from "../apps/desktop/src/renderer/workspace-content.ts";
+import {
+  karaokeLines,
+  buildWorkspaceContent,
+} from "../apps/desktop/src/renderer/workspace-content.ts";
 import { goldenRecords } from "./support/editor-fixture.ts";
 
-function fixture() {
+function fixture(text = "[00:00.01]Hello hello\n[00:00.20]Hello again") {
   const p = parseProjectContract(
     JSON.parse(
       readFileSync(
@@ -33,11 +36,7 @@ function fixture() {
       ),
     ).payload,
   );
-  return addLyricsDocument(
-    p,
-    { text: "[00:00.01]Hello hello\n[00:00.20]Hello again", language: "en", format: "lrc" },
-    "lyrics_fusion",
-  );
+  return addLyricsDocument(p, { text, language: "en", format: "lrc" }, "lyrics_fusion");
 }
 it("keeps the cache bound to the exact recording range and text, independently of chord presentation", async () => {
   const p = fixture();
@@ -262,4 +261,47 @@ it("propagates a manual boundary through conflicting automatic neighbors", () =>
     [300, 600],
     [600, 900],
   ]);
+});
+
+it("leaves annotations out of both timing engines without moving adjacent results", async () => {
+  const p = fixture("[00:00.01]Hello hello\n[00:00.15][Chorus]\n[00:00.20]Hello again");
+  const input = karaokeInput(p, "audio", 0)!;
+  expect(input.lines.map((l) => l.words)).toEqual([
+    ["Hello", "hello"],
+    ["Hello", "again"],
+  ]);
+  expect(buildWorkspaceContent(p).lines.map((l) => !!l.previewEligible)).toEqual([
+    true,
+    false,
+    true,
+  ]);
+  const dir = await mkdtemp(join(tmpdir(), "oc-annotation-test-"));
+  try {
+    await saveTiming(join(dir, "karaoke-timing"), input, [
+      [1, 2, 3],
+      [10, 11, 12],
+    ]);
+    const engine = createKaraokeTiming(dir, { stageAnalysisInput: vi.fn<() => Promise<never>>() });
+    expect(await engine.load(input, p.id, false)).toEqual({
+      state: "ready",
+      times: [[1, 2, 3], [], [10, 11, 12]],
+    });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+it("respects manual gaps and neighboring line boundaries when inferring cues", () => {
+  const [line] = buildWorkspaceContent(fixture()).lines;
+  const derived = {
+    ...line!,
+    startSample: null,
+    endSample: null,
+    tokens: [{ ...line!.tokens[0]!, startSample: 10, endSample: 30 }],
+  };
+  expect(karaokeLines([derived])).toHaveLength(1);
+  expect(karaokeLines([{ ...derived, manuallyUntimed: true }])).toHaveLength(0);
+  const boundary = { ...line!, startSample: 20, endSample: 40 };
+  expect(karaokeLines([derived, boundary])).toEqual([boundary]);
+  expect(karaokeLines([boundary, derived])).toEqual([boundary]);
 });

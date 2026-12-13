@@ -59,6 +59,7 @@ type Options = {
     ProjectLibrary,
     | "findLocalFileSourceByFingerprint"
     | "getSourceById"
+    | "hasAcquiredYouTubeRecording"
     | "listProjects"
     | "listYouTubeSources"
     | "migrateToCurrentSchema"
@@ -235,6 +236,14 @@ export class ProjectArchiveImports {
       declaration.endSourceSample === snapshot.durationSamples &&
       sha256(bytes) === snapshot.canonicalAudioFingerprint;
     if (known && !fullRange) return { reason: "unverifiable_for_known_source", state: "blocked" };
+    const verified =
+      known &&
+      (snapshot.provenance.kind !== "youtube_acquisition" ||
+        this.#options.library.hasAcquiredYouTubeRecording(
+          declaration.sourceId,
+          snapshot.canonicalAudioFingerprint,
+          snapshot.durationSamples,
+        ));
     try {
       const stored = await this.#options.cache.store({
         archiveManifestHash: inspected.manifestHash,
@@ -247,7 +256,7 @@ export class ProjectArchiveImports {
           sourceSnapshotId: declaration.sourceSnapshotId,
           startSourceSample: declaration.startSourceSample,
         },
-        verification: known ? "snapshot_fingerprint" : "archive_attested",
+        verification: verified ? "snapshot_fingerprint" : "archive_attested",
       });
       return { state: stored.state, verification: stored.entry.verification };
     } catch (error) {

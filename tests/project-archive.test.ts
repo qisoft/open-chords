@@ -398,6 +398,12 @@ describe("Portable Project Archive media", () => {
       await expect(
         importedMedia.readVerifiedProjectRange(created.projectId, async () => undefined),
       ).rejects.toThrow("Locator is unavailable");
+      await expect(
+        importedMedia.stageAnalysisInput({
+          projectId: created.projectId,
+          destinationPath: join(destination, "partial.wav"),
+        }),
+      ).rejects.toThrow("Locator is unavailable");
       expect((await cache.list())[0]?.verification).toBe("archive_attested");
       await cache.remove(entry!.id);
       expect(await importedMedia.openPlayback(request)).toMatchObject({
@@ -648,3 +654,54 @@ function readEntry(archive: Buffer, name: string): Buffer {
   if (entry === undefined) throw new Error(`Archive entry ${name} is missing`);
   return entry.read();
 }
+
+it("stages independently verified full local audio after the original moves and refuses missing or corrupt evidence", async () => {
+  const root = await temporaryRoot("oc-cache-stage-");
+  const stateRoot = join(root, "state");
+  const path = join(root, "local.wav");
+  const wav = monoPcmWav([1, 2, 3, 4]);
+  await writeFile(path, wav);
+  const library = await openProjectLibrary({ stateRoot });
+  const cache = await openOfflineMediaCache({ stateRoot, reserveBytes: 0 });
+  const media = new LocalMediaService({ library, offlineCache: cache, pickFile: async () => path });
+  const generationId = "generation_fixture";
+  media.activateGeneration(generationId);
+  try {
+    const selected = await media.pickLocalFile(generationId);
+    if (selected.kind !== "selected") throw new Error("Missing fixture audio");
+    const { projectId, sourceId } = await media.createProject({
+      generationId,
+      capabilityId: selected.capabilityId,
+      startSourceSample: 0,
+      endSourceSample: 4,
+    });
+    const range = {
+      ...(await media.getAnalysisSource(projectId)),
+      sourceId,
+      startSourceSample: 0,
+      endSourceSample: 4,
+      sampleRate: 48000,
+    };
+    const data = { bytes: wav.subarray(44), range, archiveManifestHash: sha256("archive") };
+    const destinationPath = join(root, "staged.wav");
+    await rm(path);
+    await cache.store({ ...data, verification: "archive_attested" });
+    await expect(media.stageAnalysisInput({ projectId, destinationPath })).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+    const { entry } = await cache.store({ ...data, verification: "snapshot_fingerprint" });
+    await media.stageAnalysisInput({ projectId, destinationPath });
+    expect(await readFile(destinationPath)).toEqual(wav);
+    expect(await media.openPlayback({ generationId, projectId })).toMatchObject({
+      kind: "ready",
+      offlineVerification: "snapshot_fingerprint",
+    });
+    await media.stageAnalysisInput({ projectId, destinationPath: join(root, "restaged.wav") });
+    await writeFile(join(stateRoot, "offline-media-cache", entry.id + ".pcm"), Buffer.alloc(8));
+    await expect(
+      media.stageAnalysisInput({ projectId, destinationPath: join(root, "corrupt.wav") }),
+    ).rejects.toThrow("Locator is unavailable");
+  } finally {
+    await media.dispose();
+  }
+});

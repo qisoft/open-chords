@@ -24,6 +24,7 @@ function AlignmentOptions({ studio, children }: { studio: boolean; children: Rea
 }
 
 export function LyricsTiming({
+  savingLyrics = false,
   onDirty,
   api,
   cue,
@@ -33,6 +34,7 @@ export function LyricsTiming({
   available = true,
   snapshot,
 }: {
+  savingLyrics?: boolean;
   onDirty?: ((dirty: boolean) => void) | undefined;
   studio?: boolean;
   visible?: boolean;
@@ -110,7 +112,7 @@ export function LyricsTiming({
       item.analysisRevisionId === active?.analysisRevisionId,
   );
   return (
-    <section className="lyrics-timing" aria-label="Alignment Jobs">
+    <section inert={savingLyrics} className="lyrics-timing" aria-label="Alignment Jobs">
       {!quick && !studio && (
         <button
           type="button"

@@ -113,7 +113,15 @@ export function ProjectWorkspace({
   );
   const setDraftOpen = useCallback((dirty: boolean) => trackDraft("chords", dirty), [trackDraft]);
   const setLyricsDirty = useCallback((dirty: boolean) => trackDraft("lyrics", dirty), [trackDraft]);
-  const setTimingDirty = useCallback((dirty: boolean) => trackDraft("timing", dirty), [trackDraft]);
+  const [timingDirty, setTimingDraft] = useState(false);
+  const [savingLyrics, setSavingLyrics] = useState(false);
+  const setTimingDirty = useCallback(
+    (dirty: boolean) => {
+      setTimingDraft(dirty);
+      trackDraft("timing", dirty);
+    },
+    [trackDraft],
+  );
   const [timingOpen, setTimingOpen] = useState(false);
   const [leaving, setLeaving] = useState<"library" | "player" | null>(null);
   const leaveEditor = (target: "library" | "player") => {
@@ -384,7 +392,7 @@ export function ProjectWorkspace({
   );
   const listening = !editing;
   const timing = useKaraokeTiming(api, snapshot, content, listening && !!readyPlayback);
-  const [lineCue, setLineCue] = useState<{ id: string }>();
+  const [lineCue, setLineCue] = useState<{ id: string; documentId: string | null | undefined }>();
   const [panel, setPanel] = useState("Practice");
   return (
     <main
@@ -461,7 +469,9 @@ export function ProjectWorkspace({
           source={
             <YouTubeSource
               api={api}
-              initialUrl={playback?.type === "media.source_unavailable" ? sourceUrl : ""}
+              initialUrl={
+                playback?.type === "media.source_unavailable" || archiveNotice ? sourceUrl : ""
+              }
               restoreProjectId={snapshot.project.id}
               onOpenSong={onOpenSong}
             />
@@ -521,14 +531,15 @@ export function ProjectWorkspace({
                 <div>
                   {libraryTools}
                   <ModelPacks api={api} />
-                  {playback?.type === "media.source_unavailable" && sourceUrl && (
-                    <YouTubeSource
-                      api={api}
-                      initialUrl={sourceUrl}
-                      restoreProjectId={snapshot.project.id}
-                      onOpenSong={onOpenSong}
-                    />
-                  )}
+                  {(playback?.type === "media.source_unavailable" || archiveNotice) &&
+                    sourceUrl && (
+                      <YouTubeSource
+                        api={api}
+                        initialUrl={sourceUrl}
+                        restoreProjectId={snapshot.project.id}
+                        onOpenSong={onOpenSong}
+                      />
+                    )}
                 </div>
               </details>
             ) : (
@@ -772,6 +783,8 @@ export function ProjectWorkspace({
             <div className="lyrics-controls">
               <LyricsSelection
                 onDirty={setLyricsDirty}
+                timingDirty={timingDirty}
+                onSaving={setSavingLyrics}
                 studio={!!songTitle}
                 key={snapshot.project.id}
                 api={api}
@@ -779,9 +792,14 @@ export function ProjectWorkspace({
               />
               <LyricsTiming
                 onDirty={setTimingDirty}
+                savingLyrics={savingLyrics}
                 visible={!songTitle || panel === "Timing"}
                 studio={!!songTitle}
-                cue={lineCue}
+                cue={
+                  lineCue?.documentId === snapshot.project.activeView?.lyricsDocumentId
+                    ? lineCue
+                    : undefined
+                }
                 key={`timing:${snapshot.project.id}`}
                 api={api}
                 snapshot={snapshot}
@@ -797,7 +815,15 @@ export function ProjectWorkspace({
               <LyricsViewport
                 compact={!!songTitle}
                 rate={snapshot.project.sampleRate}
-                onLine={panel === "Timing" ? (id) => setLineCue({ id }) : undefined}
+                onLine={
+                  panel === "Timing"
+                    ? (id) =>
+                        setLineCue({
+                          id,
+                          documentId: snapshot.project.activeView?.lyricsDocumentId,
+                        })
+                    : undefined
+                }
                 clock={clock}
                 content={content}
               />

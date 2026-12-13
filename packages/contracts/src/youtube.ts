@@ -128,3 +128,52 @@ export const AcquisitionJobSummarySchema = z.discriminatedUnion("state", [
     reason: z.literal("cancelled"),
   }),
 ]);
+
+export function canonicalYouTubeSource(input: string) {
+  if (input.length > 4096) throw new Error("Enter a supported YouTube video URL");
+  let url: URL;
+  try {
+    url = new URL(input);
+  } catch {
+    throw new Error("Enter a supported YouTube video URL");
+  }
+  if (
+    url.protocol !== "https:" ||
+    url.username ||
+    url.password ||
+    url.port ||
+    !["youtube.com", "www.youtube.com", "m.youtube.com", "youtu.be"].includes(url.hostname)
+  )
+    throw new Error("Enter a supported YouTube video URL");
+  const videoId =
+    url.hostname === "youtu.be"
+      ? url.pathname.slice(1)
+      : url.pathname === "/watch"
+        ? url.searchParams.getAll("v").length === 1
+          ? url.searchParams.get("v")
+          : null
+        : /^\/(shorts|embed|live)\/[A-Za-z0-9_-]{11}$/.test(url.pathname)
+          ? url.pathname.split("/")[2]
+          : null;
+  if (!videoId || !/^[A-Za-z0-9_-]{11}$/.test(videoId))
+    throw new Error("Enter a supported YouTube video URL");
+  return {
+    canonicalUrl: youTubeWatchUrl(videoId),
+    identity: { kind: "youtube" as const, provider: "youtube" as const, videoId },
+  };
+}
+
+export function youTubeWatchUrl(videoId: string) {
+  return `https://www.youtube.com/watch?v=${videoId}`;
+}
+
+export function sameYouTubeVideo(initialUrl: string, selectedUrl: string) {
+  try {
+    return (
+      canonicalYouTubeSource(initialUrl).identity.videoId ===
+      canonicalYouTubeSource(selectedUrl).identity.videoId
+    );
+  } catch {
+    return false;
+  }
+}

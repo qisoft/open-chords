@@ -1438,6 +1438,13 @@ test("lyric timing corrections use distinct occurrences and durable Undo/Redo wi
       "user_marked_unmatched",
     );
     await panel.getByLabel("Start seconds").fill("0.05");
+    await page.getByRole("button", { name: "Choose lyrics" }).click();
+    await expect(page.getByRole("button", { name: "Save new Lyrics Document" })).toBeDisabled();
+    await page.getByRole("textbox", { name: "Lyrics text" }).fill("Manual draft");
+    await page.getByRole("button", { name: "Discard lyrics draft" }).click();
+    await expect(page.getByRole("textbox", { name: "Lyrics text" })).not.toHaveValue(
+      "Manual draft",
+    );
     await page.getByRole("button", { name: "Song player", exact: true }).click();
     await page.getByRole("button", { name: "Keep editing", exact: true }).click();
     await expect(panel.getByLabel("Start seconds")).toHaveValue("0.05");

@@ -11,10 +11,14 @@ import { songSearchTerms } from "./song-lyrics.tsx";
 
 export function LyricsSelection({
   onDirty,
+  onSaving,
+  timingDirty,
   api,
   snapshot,
   studio = false,
 }: {
+  onSaving: (saving: boolean) => void;
+  timingDirty: boolean;
   onDirty: (dirty: boolean) => void;
   studio?: boolean;
   api: OpenChordsDesktopApi;
@@ -33,6 +37,11 @@ export function LyricsSelection({
     return () => onDirty(false);
   }, [dirty, onDirty]);
   const [pending, setPending] = useState(false);
+  const [saving, setSaving] = useState(false);
+  useLayoutEffect(() => {
+    onSaving(saving);
+    return () => onSaving(false);
+  }, [saving, onSaving]);
   const [status, setStatus] = useState("");
   const [offline, setOffline] = useState<boolean | null>(null);
   const defaults = songSearchTerms(snapshot);
@@ -60,6 +69,7 @@ export function LyricsSelection({
     };
   }, [api]);
   async function network(action: Parameters<OpenChordsDesktopApi["lyrics"]["perform"]>[0]) {
+    if (action.type === "select") setSaving(true);
     const version = ++requestVersion.current;
     if (action.type === "search") searchRevision.current = snapshot.projectRevisionId;
     setPending(true);
@@ -90,12 +100,15 @@ export function LyricsSelection({
       if (version === requestVersion.current)
         setStatus("Lyrics unavailable. You can paste local text.");
     } finally {
-      if (version === requestVersion.current) setPending(false);
+      if (version === requestVersion.current) {
+        setPending(false);
+        setSaving(false);
+      }
     }
   }
 
   async function save() {
-    setPending(true);
+    setSaving(true);
     setStatus("Saving lyrics…");
     try {
       const result = await api.project.addLyrics({
@@ -112,7 +125,7 @@ export function LyricsSelection({
     } catch {
       setStatus("Lyrics could not be saved. Check the text and supplied timing.");
     } finally {
-      setPending(false);
+      setSaving(false);
     }
   }
   return (
@@ -121,6 +134,7 @@ export function LyricsSelection({
         className="secondary-button"
         type="button"
         aria-expanded={open}
+        disabled={saving}
         onClick={() => {
           requestVersion.current++;
           setCandidates([]);
@@ -141,7 +155,7 @@ export function LyricsSelection({
         <input
           type="checkbox"
           checked={offline === true}
-          disabled={offline === null}
+          disabled={offline === null || saving}
           onChange={(event) => {
             const value = event.target.checked;
             setOffline(value);
@@ -152,7 +166,7 @@ export function LyricsSelection({
       </label>
       <output aria-label="Lyrics selection status">{status}</output>
       {open && (
-        <fieldset disabled={pending}>
+        <fieldset disabled={pending || saving}>
           <legend>Reference Lyrics</legend>
           <p>Paste lyrics or timed text. Saving keeps earlier versions.</p>
           <label>
@@ -198,12 +212,26 @@ export function LyricsSelection({
           <button
             className="primary-button"
             type="button"
-            disabled={!text.trim()}
+            disabled={timingDirty || !text.trim()}
             onClick={() => void save()}
           >
             <Check size={16} aria-hidden="true" />
             Save new Lyrics Document
           </button>
+          {timingDirty && <p>Save or reset the timing draft before replacing lyrics.</p>}
+          {dirty && (
+            <button
+              type="button"
+              onClick={() => {
+                setText(selected?.text ?? "");
+                setLanguage(selected?.language ?? "und");
+                setFormat("text");
+                setDirty(false);
+              }}
+            >
+              Discard lyrics draft
+            </button>
+          )}
           <details open={!studio}>
             <summary>Search for lyrics or subtitles</summary>
             <div className="lyrics-search">
@@ -272,6 +300,7 @@ export function LyricsSelection({
                   </span>
                   <button
                     type="button"
+                    disabled={dirty || timingDirty}
                     onClick={() =>
                       void network({
                         type: "select",

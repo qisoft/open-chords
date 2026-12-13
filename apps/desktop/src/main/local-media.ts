@@ -529,15 +529,48 @@ export class LocalMediaService {
     await recording?.pcm.release();
   }
 
-  async #recordingFor(range: OfflineMediaRange, signal?: AbortSignal) {
-    signal?.throwIfAborted();
+  #liveRecording(range: OfflineMediaRange) {
     const id = offlineMediaEntryId(range);
-    if (this.#recording?.id === id) return this.#recording.pcm.retain();
-    const active = this.#capabilities.retainRecording(id);
-    if (active) return active;
+    return this.#recording?.id === id
+      ? this.#recording.pcm.retain()
+      : this.#capabilities.retainRecording(id);
+  }
+
+  async #cachedRecording(
+    range: OfflineMediaRange,
+    sourceKind: "youtube" | "local_file",
+    signal?: AbortSignal,
+  ) {
     const cached = await this.#offlineCache?.readRange(range);
     signal?.throwIfAborted();
     if (!cached) return null;
+    // Older versions could promote an archive by reopening its URL. Recheck
+    // YouTube trust against the independent acquisition catalog on every load.
+    if (
+      sourceKind === "youtube" &&
+      cached.verification === "snapshot_fingerprint" &&
+      !this.#library.hasAcquiredYouTubeRecording(
+        range.sourceId,
+        range.canonicalAudioFingerprint,
+        range.endSourceSample,
+      )
+    )
+      return { ...cached, verification: "archive_attested" as const };
+    return cached;
+  }
+
+  async #verifiedRecordingFor(
+    range: OfflineMediaRange,
+    signal?: AbortSignal,
+    sourceKind: "youtube" | "local_file" = "youtube",
+  ) {
+    signal?.throwIfAborted();
+    if (sourceKind === "youtube") {
+      const active = this.#liveRecording(range);
+      if (active) return active;
+    }
+    const cached = await this.#cachedRecording(range, sourceKind, signal);
+    if (cached?.verification !== "snapshot_fingerprint") return null;
     const pcm = SongRecording.fromBytes(cached.bytes);
     if (matchesRecording(range, pcm)) return pcm;
     await pcm.release();
@@ -555,7 +588,16 @@ export class LocalMediaService {
       const project = await this.#library.readProject(projectId);
       const range = youTubeRecordingRange(project.records, videoId);
       signal?.throwIfAborted();
-      const recording = pcm?.retain() ?? (await this.#recordingFor(range, signal));
+      if (
+        pcm &&
+        !this.#library.hasAcquiredYouTubeRecording(
+          range.sourceId,
+          pcm.fingerprint,
+          range.endSourceSample,
+        )
+      )
+        throw new LocalMediaChangedError("No matching YouTube acquisition");
+      const recording = pcm?.retain() ?? (await this.#verifiedRecordingFor(range, signal));
       if (!recording) return "missing";
       try {
         signal?.throwIfAborted();
@@ -614,6 +656,39 @@ export class LocalMediaService {
     };
   }
 
+  async #stageRecording(
+    pcm: SongRecording,
+    recording: OfflineMediaRange,
+    destinationPath: string,
+    signal?: AbortSignal,
+  ) {
+    try {
+      signal?.throwIfAborted();
+      await mkdir(dirname(destinationPath), { recursive: true, mode: 0o700 });
+      const file = await open(destinationPath, "wx", 0o600);
+      try {
+        await file.writeFile(canonicalWavHeader(recording.endSourceSample, recording.sampleRate));
+        for (let offset = 0; offset < pcm.length; offset += HASH_CHUNK_BYTES) {
+          signal?.throwIfAborted();
+          const chunk = await pcm.read(offset, Math.min(pcm.length, offset + HASH_CHUNK_BYTES));
+          signal?.throwIfAborted();
+          await file.writeFile(chunk);
+        }
+        signal?.throwIfAborted();
+        await file.sync();
+        return { durationSamples: recording.endSourceSample, sampleRate: recording.sampleRate };
+      } catch (error) {
+        await file.close().catch(() => undefined);
+        await rm(destinationPath, { force: true }).catch(() => undefined);
+        throw error;
+      } finally {
+        await file.close();
+      }
+    } finally {
+      await pcm.release();
+    }
+  }
+
   async stageAnalysisInput(input: {
     destinationPath: string;
     signal?: AbortSignal;
@@ -628,54 +703,66 @@ export class LocalMediaService {
       const source = project.records.sources.find(({ id }) => id === range.sourceId);
       if (source?.identity.kind === "youtube") {
         const recording = youTubeRecordingRange(project.records);
-        const pcm = await this.#recordingFor(recording, signal);
+        const pcm = await this.#verifiedRecordingFor(recording, signal);
         if (!pcm)
           throw new LocalMediaCapabilityUnavailableError(
             "Reopen the link to restore this recording",
           );
-        try {
-          signal?.throwIfAborted();
-          await mkdir(dirname(input.destinationPath), { recursive: true, mode: 0o700 });
-          const file = await open(input.destinationPath, "wx", 0o600);
-          try {
-            await file.writeFile(
-              canonicalWavHeader(recording.endSourceSample, recording.sampleRate),
-            );
-            for (let offset = 0; offset < pcm.length; offset += HASH_CHUNK_BYTES) {
-              signal?.throwIfAborted();
-              const chunk = await pcm.read(offset, Math.min(pcm.length, offset + HASH_CHUNK_BYTES));
-              signal?.throwIfAborted();
-              await file.writeFile(chunk);
-            }
-            signal?.throwIfAborted();
-            await file.sync();
-            return { durationSamples: recording.endSourceSample, sampleRate: recording.sampleRate };
-          } catch (error) {
-            await file.close().catch(() => undefined);
-            await rm(input.destinationPath, { force: true }).catch(() => undefined);
-            throw error;
-          } finally {
-            await file.close();
-          }
-        } finally {
-          await pcm.release();
-        }
+        return this.#stageRecording(pcm, recording, input.destinationPath, signal);
       }
       if (source === undefined || source.identity.kind !== "local_file") {
         throw new LocalMediaCapabilityUnavailableError(
           "Project Source is unavailable for local analysis",
         );
       }
-      const locator = source.locators
+      const locators = source.locators
         .filter(
           (candidate): candidate is LocalFileLocator =>
             candidate.kind === "local_file" && candidate.status === "available",
         )
-        .toSorted((left, right) => Date.parse(right.verifiedAt) - Date.parse(left.verifiedAt))[0];
-      if (locator === undefined) {
-        throw new LocalMediaCapabilityUnavailableError("Project Source Locator is unavailable");
+        .toSorted((left, right) => Date.parse(right.verifiedAt) - Date.parse(left.verifiedAt));
+      let lease: VerifiedMediaLease | undefined;
+      let failure: unknown;
+      for (const locator of locators) {
+        try {
+          const candidate = await this.#verifyLocalWav(locator.path, signal);
+          if (candidate.media.byteFingerprint === source.identity.fingerprint) {
+            lease = candidate;
+            break;
+          }
+          await candidate.release();
+          failure = new LocalMediaChangedError(
+            "Project Source Locator no longer matches its identity",
+          );
+        } catch (error) {
+          signal?.throwIfAborted();
+          failure = error;
+        }
       }
-      const lease = await this.#verifyLocalWav(locator.path, signal);
+      if (!lease) {
+        signal?.throwIfAborted();
+        const snapshot = projectSnapshot(source, project.records);
+        const sampleRate = project.envelope.payload.sampleRate;
+        if (
+          snapshot &&
+          sampleRate === CANONICAL_SAMPLE_RATE &&
+          range.startSourceSample === 0 &&
+          range.endSourceSample === snapshot.durationSamples
+        ) {
+          const recording = {
+            ...range,
+            sampleRate,
+            sourceSnapshotId: snapshot.id,
+            canonicalAudioFingerprint: snapshot.canonicalAudioFingerprint,
+          };
+          const pcm = await this.#verifiedRecordingFor(recording, signal, "local_file");
+          if (pcm) return this.#stageRecording(pcm, recording, input.destinationPath, signal);
+        }
+        throw (
+          failure ??
+          new LocalMediaCapabilityUnavailableError("Project Source Locator is unavailable")
+        );
+      }
       try {
         signal?.throwIfAborted();
         const durationSamples = range.endSourceSample - range.startSourceSample;
@@ -684,11 +771,6 @@ export class LocalMediaService {
         const staged = await open(input.destinationPath, "wx", 0o600);
         try {
           const media = lease.media;
-          if (media.byteFingerprint !== source.identity.fingerprint) {
-            throw new LocalMediaChangedError(
-              "Project Source Locator no longer matches its identity",
-            );
-          }
           await staged.write(canonicalWavHeader(durationSamples, media.sampleRate));
           const chunkSamples = Math.min(durationSamples, HASH_CHUNK_BYTES / 2);
           for (let startProjectSample = 0; startProjectSample < durationSamples;) {
@@ -971,8 +1053,15 @@ export class LocalMediaService {
     const source = project.records.sources.find(({ id }) => id === range.sourceId);
     if (source?.identity.kind === "youtube") {
       const recording = youTubeRecordingRange(project.records);
-      const pcm = await this.#recordingFor(recording);
+      const pcm = this.#liveRecording(recording);
       if (pcm) return this.#openRecordingPlayback(input, pcm, recording);
+      const cached = await this.#cachedRecording(recording, "youtube");
+      if (cached) {
+        const archived = SongRecording.fromBytes(cached.bytes);
+        if (matchesRecording(recording, archived))
+          return this.#openRecordingPlayback(input, archived, recording, cached.verification);
+        await archived.release();
+      }
     }
     if (source === undefined || source.identity.kind !== "local_file") {
       return {
@@ -1138,7 +1227,7 @@ export class LocalMediaService {
     const source = project.records.sources.find(({ id }) => id === range.sourceId);
     if (source?.identity.kind === "youtube") {
       const recording = youTubeRecordingRange(project.records);
-      const pcm = await this.#recordingFor(recording);
+      const pcm = await this.#verifiedRecordingFor(recording);
       if (!pcm)
         throw new LocalMediaCapabilityUnavailableError("Reopen the link to restore this recording");
       try {

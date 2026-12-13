@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm, writeFile, rename } from "node:fs/promises";
+import { mkdir, mkdtemp, symlink, readFile, rm, writeFile, rename } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -14,7 +14,7 @@ afterEach(async () => {
   vi.unstubAllEnvs();
   for (const path of roots.splice(0)) await rm(path, { recursive: true, force: true });
 });
-async function fixture() {
+async function fixture(asset = "sample") {
   const root = await mkdtemp(join(tmpdir(), "test fusion "));
   roots.push(root);
   const network = await openNetworkMode(root);
@@ -40,7 +40,7 @@ async function fixture() {
     bytes: 30,
   };
   const files = [
-    { name: "sample", bytes: 6, sha: digest("abcdef"), url: "https://example.org/sample" },
+    { name: asset, bytes: 6, sha: digest("abcdef"), url: "https://example.org/sample" },
   ];
   const open = async () => (await FusionStore.open(root, network, resources, build, files))!;
   return { store: await open(), open, network, build, runtime, interpreter, root };
@@ -166,4 +166,51 @@ it("imports only verified model data from a script installation", async () => {
   await lease.stageInputs(runtime, join(root, "job"), new AbortController().signal);
   lease.release();
   expect(await readFile(join(root, "job/models/sample"), "utf8")).toBe("abcdef");
+});
+
+it.each(["root", "stage", "asset parent"])(
+  "refuses a redirected Fusion %s before migration",
+  async (kind) => {
+    const { root, store, open } = await fixture(
+      kind === "asset parent" ? "folder/sample" : "sample",
+    );
+    const outside = join(root, "unrelated");
+    await mkdir(join(outside, "py"), { recursive: true });
+    await writeFile(join(outside, "py", "private"), "untouched");
+    await writeFile(join(outside, "installed"), "external");
+    await writeFile(join(outside, "sample"), "abcdef");
+    if (kind === "root") await rename(store.root, join(root, "original"));
+    if (kind === "asset parent") await mkdir(store.stage);
+    const target =
+      kind === "root" ? store.root : kind === "stage" ? store.stage : join(store.stage, "folder");
+    await symlink(outside, target, process.platform === "win32" ? "junction" : "dir");
+    const request = vi.fn<typeof fetch>();
+    vi.stubGlobal("fetch", request);
+    await store.action("install");
+    await store.idle();
+    expect(store.info.state).toBe("failed");
+    expect(request).not.toHaveBeenCalled();
+    await store.close();
+    expect(await open()).toBeUndefined();
+    expect(await readFile(join(outside, "py", "private"), "utf8")).toBe("untouched");
+    expect(await readFile(join(outside, "installed"), "utf8")).toBe("external");
+    expect(await readFile(join(outside, "sample"), "utf8")).toBe("abcdef");
+  },
+);
+
+it("checks asset parents again after waiting for a download", async () => {
+  const { root, store } = await fixture("folder/sample");
+  const outside = join(root, "other");
+  await mkdir(outside);
+  await writeFile(join(outside, "sample"), "private");
+  vi.stubGlobal("fetch", async () => {
+    const folder = join(store.stage, "folder");
+    await rename(folder, join(root, "saved"));
+    await symlink(outside, folder, process.platform === "win32" ? "junction" : "dir");
+    return new Response("abcdef");
+  });
+  await store.action("install");
+  await store.idle();
+  expect(store.info.state).toBe("failed");
+  expect(await readFile(join(outside, "sample"), "utf8")).toBe("private");
 });

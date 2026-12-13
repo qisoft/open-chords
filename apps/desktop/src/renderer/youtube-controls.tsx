@@ -1,5 +1,10 @@
 import { Dialog } from "@base-ui/react/dialog";
-import type { DesktopResponse, OpenChordsDesktopApi, YouTubeAction } from "@open-chords/contracts";
+import {
+  youTubeWatchUrl,
+  type DesktopResponse,
+  type OpenChordsDesktopApi,
+  type YouTubeAction,
+} from "@open-chords/contracts";
 import { useEffect, useRef, useState } from "react";
 
 type Result = Extract<DesktopResponse, { type: "youtube.result" }>;
@@ -31,7 +36,7 @@ export function YouTubeControls({
       else {
         setResult(response);
         const videoId = response.player?.videoId;
-        if (videoId && !url) setUrl(`https://www.youtube.com/watch?v=${videoId}`);
+        if (videoId && !url) setUrl(youTubeWatchUrl(videoId));
         if (response.offlineMedia) setCache(response.offlineMedia);
         if (action.type === "clear_acquisition_history")
           setMessage("Failed, blocked and cancelled import history cleared.");
@@ -299,7 +304,7 @@ export function YouTubeControls({
                 <p>{source.uploader}</p>
                 <p>{source.snapshots.length} verified Snapshots.</p>
                 <p>Observed {source.observedAt ?? "unknown"}</p>
-                <button onClick={() => setUrl(`https://www.youtube.com/watch?v=${source.videoId}`)}>
+                <button onClick={() => setUrl(youTubeWatchUrl(source.videoId))}>
                   Select {source.title ?? source.videoId}
                 </button>
               </article>

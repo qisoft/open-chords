@@ -15,6 +15,7 @@ import { syncDirectory } from "./filesystem-durability.ts";
 import type { LocalMediaService } from "./local-media.ts";
 import type { ModelStore } from "./model-store.ts";
 import {
+  packagedWorkspaceFailureCode,
   preparePackagedWorkspace,
   cleanupPackagedWorkspace,
 } from "./packaged-sidecar-proof-workspace.ts";
@@ -239,14 +240,30 @@ export async function prepareAlignmentWorkspace(
   const identifier = randomUUID();
   const marker = join(journal, identifier);
   const handle = await open(marker, "wx", 0o600);
+  let preparing = false;
   try {
-    await handle.sync();
-  } finally {
-    await handle.close();
+    try {
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+    await syncDirectory(journal);
+    preparing = true;
+    const prepared = preparePackagedWorkspace(platform, helperPath, runtimeRoot, identifier);
+    return { prepared, marker, journal };
+  } catch (error) {
+    await finishJournalEntry(marker, journal, () => {
+      if (!preparing) return;
+      // The Windows helper already attempted destruction. Only an isolated
+      // setup failure confirms it succeeded. Keep the marker for all other cases.
+      if (platform === "win32") {
+        if (!packagedWorkspaceFailureCode(error)?.startsWith("setup_")) throw error;
+      } else {
+        cleanupPackagedWorkspace(platform, helperPath, identifier);
+      }
+    });
+    throw error;
   }
-  await syncDirectory(journal);
-  const prepared = preparePackagedWorkspace(platform, helperPath, runtimeRoot, identifier);
-  return { prepared, marker, journal };
 }
 
 export async function cleanupAlignment(
@@ -270,8 +287,12 @@ export async function cleanupJournaledWorkspace({
   marker,
   journal,
 }: Awaited<ReturnType<typeof prepareAlignmentWorkspace>>) {
+  await finishJournalEntry(marker, journal, () => prepared.cleanup());
+}
+
+async function finishJournalEntry(marker: string, journal: string, cleanup: () => void) {
   try {
-    prepared.cleanup();
+    cleanup();
     await rm(marker);
     await syncDirectory(journal);
   } catch {

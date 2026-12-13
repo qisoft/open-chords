@@ -3073,7 +3073,13 @@ summary {
   padding: 10px 24px;
 }
 @media (max-width: 640px) {
-  .line-only {
+  .song-player footer button.line-only {
+    font-size: 12px;
+    white-space: normal;
+    max-width: 76px;
+    padding: 4px;
+  }
+  span.line-only {
     display: none;
   }
   .mix-strip button {
@@ -3117,7 +3123,7 @@ summary {
 .studio-body .history-menu:not([open]) summary:hover {
   color: var(--accent);
 }
-.studio-body[data-panel="All"] .history-menu summary {
+.studio-body[data-panel="All"] .history-menu[open] summary {
   display: none;
 }
 .studio-body[data-panel="All"] .history-menu {

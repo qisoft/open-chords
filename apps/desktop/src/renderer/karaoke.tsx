@@ -1,7 +1,11 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react";
 
 import type { PlaybackClock } from "./playback-clock.ts";
-import type { WorkspaceContent, WorkspaceLyricLine } from "./workspace-content.ts";
+import {
+  karaokeLines,
+  type WorkspaceContent,
+  type WorkspaceLyricLine,
+} from "./workspace-content.ts";
 import type { WorkspaceTimeline } from "./workspace-timeline.ts";
 
 type Chords = WorkspaceTimeline["chords"];
@@ -23,24 +27,7 @@ export function Karaoke({
   clock: PlaybackClock | null;
   rate: number;
 }) {
-  const lines = useMemo(
-    () =>
-      content.lines
-        .map((line) => {
-          if (line.startSample !== null && line.endSample !== null) return line;
-          const timed = line.tokens.filter(
-            (token) => token.startSample !== null && token.endSample !== null,
-          );
-          return timed.length
-            ? { ...line, startSample: timed[0]!.startSample, endSample: timed.at(-1)!.endSample }
-            : line;
-        })
-        .filter(
-          (l) => l.startSample !== null && l.endSample !== null && l.endSample > l.startSample,
-        )
-        .toSorted((a, b) => a.startSample! - b.startSample!),
-    [content],
-  );
+  const lines = useMemo(() => karaokeLines(content.lines), [content]);
   const select = useCallback((pos: number) => cueAt(lines, pos), [lines]);
   const subscribe = useCallback(
     (listener: () => void) =>

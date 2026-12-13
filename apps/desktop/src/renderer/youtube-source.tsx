@@ -1,4 +1,5 @@
 import {
+  sameYouTubeVideo,
   OFFLINE_MEDIA_CACHE_CAPACITY_BYTES,
   OFFLINE_MEDIA_FREE_DISK_RESERVE_BYTES,
   type OpenChordsDesktopApi,
@@ -56,7 +57,7 @@ export function YouTubeSource({
         type: "open_song",
         url: url.trim(),
         saveOffline,
-        ...(restoreProjectId && initialUrl && url.trim() === initialUrl
+        ...(restoreProjectId && initialUrl && sameYouTubeVideo(initialUrl, url.trim())
           ? { restoreProjectId }
           : {}),
         ...(changedAudio ? { confirmChangedAudio: changedAudio } : {}),

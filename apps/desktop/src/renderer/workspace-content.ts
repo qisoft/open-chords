@@ -1,6 +1,7 @@
 import {
   presentChord,
   materializeEffectiveTimeline,
+  isLyricAnnotation,
   type ProjectContract,
 } from "@open-chords/domain";
 
@@ -17,6 +18,7 @@ export type WorkspaceLyricLine = Timed & {
   id: string;
   text: string;
   prefix: string;
+  manuallyUntimed?: boolean;
   previewEligible?: boolean;
   estimated?: boolean;
   corrected?: boolean;
@@ -24,6 +26,39 @@ export type WorkspaceLyricLine = Timed & {
   needsReview?: boolean;
   state: string;
 };
+
+export function karaokeLines(lines: WorkspaceLyricLine[]) {
+  // Supplied and corrected line boundaries take precedence over word-derived cues.
+  const cues: WorkspaceLyricLine[] = [];
+  let previousEnd = 0;
+  let next = 0;
+  for (const [i, line] of lines.entries()) {
+    if (line.manuallyUntimed) continue;
+    if (line.startSample !== null && line.endSample !== null) {
+      if (line.endSample > line.startSample) {
+        cues.push(line);
+        previousEnd = Math.max(previousEnd, line.endSample);
+      }
+      continue;
+    }
+    next = Math.max(next, i + 1);
+    while (next < lines.length && lines[next]!.startSample === null) next++;
+    const timed = line.tokens.filter((t) => t.startSample !== null && t.endSample !== null);
+    const startSample = timed[0]?.startSample;
+    const endSample = timed.at(-1)?.endSample;
+    if (
+      startSample == null ||
+      endSample == null ||
+      startSample < previousEnd ||
+      endSample <= startSample ||
+      endSample > (lines[next]?.startSample ?? Infinity)
+    )
+      continue;
+    cues.push({ ...line, startSample, endSample });
+    previousEnd = endSample;
+  }
+  return cues.sort((a, b) => a.startSample! - b.startSample!);
+}
 
 export function buildWorkspaceContent(project: ProjectContract) {
   const effective = project.activeView === null ? null : materializeEffectiveTimeline(project);
@@ -35,12 +70,16 @@ export function buildWorkspaceContent(project: ProjectContract) {
   const tokenTiming = new Map(alignment?.occurrences.map((token) => [token.tokenId, token.timing]));
   const chords = effective?.chordEvents ?? [];
   const lines: WorkspaceLyricLine[] = (document?.lines ?? []).map((line) => {
+    const text = document!.text.slice(line.startOffset, line.endOffset);
     const lineMatch = lineTiming.get(line.id);
     const tokens = document!.tokens.filter((token) => token.lineId === line.id);
     return {
       id: line.id,
-      text: document!.text.slice(line.startOffset, line.endOffset),
+      text,
+      manuallyUntimed:
+        lineMatch?.state === "unmatched" && lineMatch.reasonCode === "user_marked_unmatched",
       ...(lineMatch?.state === "matched" &&
+      !isLyricAnnotation(text) &&
       !lineMatch.assertion.reasonCodes.includes("user_authored") &&
       tokens.length > 0 &&
       document!.suppliedTimingKind === "line" &&

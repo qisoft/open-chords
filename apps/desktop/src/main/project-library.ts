@@ -325,6 +325,20 @@ export class ProjectLibrary {
     });
   }
 
+  // Project records can come from an archive. Only locally acquired snapshots
+  // are independent evidence of the recording's canonical fingerprint.
+  hasAcquiredYouTubeRecording(sourceId: string, fingerprint: string, durationSamples: number) {
+    return this.#acquiredCatalog.some(
+      (source) =>
+        source.id === sourceId &&
+        source.snapshots.some(
+          (snapshot) =>
+            snapshot.canonicalAudioFingerprint === fingerprint &&
+            snapshot.durationSamples === durationSamples,
+        ),
+    );
+  }
+
   async listYouTubeSources() {
     return this.#allYouTubeSources();
   }

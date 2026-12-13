@@ -8,6 +8,7 @@ import {
   detectAttacks,
   mergeWordTiming,
   previewLine,
+  isLyricAnnotation,
   type ProjectContract,
 } from "@open-chords/domain";
 import { z } from "zod";
@@ -52,15 +53,21 @@ export function karaokeInput(project: ProjectContract, fingerprint: string, offs
   if (language !== "ru" && language !== "en") return null;
   const tokens = Map.groupBy(doc.tokens, (t) => t.lineId);
   const byId = new Map(alignment.lineOccurrences.map((l) => [l.lineId, l.timing]));
-  const lines = doc.lines.map((l) => {
-    const time = byId.get(l.id);
-    if (time?.state !== "matched" || !tokens.has(l.id)) return null;
-    return {
-      startSample: time.startSample,
-      endSample: time.endSample,
-      words: tokens.get(l.id)!.map((t) => t.text),
-    };
-  });
+  let row = 0;
+  const rows = doc.lines.map((line) =>
+    isLyricAnnotation(doc.text.slice(line.startOffset, line.endOffset)) ? null : row++,
+  );
+  const lines = doc.lines
+    .filter((_, i) => rows[i] !== null)
+    .map((l) => {
+      const time = byId.get(l.id);
+      if (time?.state !== "matched" || !tokens.has(l.id)) return null;
+      return {
+        startSample: time.startSample,
+        endSample: time.endSample,
+        words: tokens.get(l.id)!.map((t) => t.text),
+      };
+    });
   if (lines.some((l) => !l) || !lines.length) return null;
   const input = {
     language,
@@ -69,7 +76,7 @@ export function karaokeInput(project: ProjectContract, fingerprint: string, offs
     lines: lines.filter((l) => l !== null),
   };
   const key = digest(JSON.stringify([version, fingerprint, offset, input]));
-  return { ...input, key };
+  return { ...input, key, rows };
 }
 type Input = NonNullable<ReturnType<typeof karaokeInput>>;
 
@@ -291,7 +298,13 @@ export function createKaraokeTiming(
           (await readBoundedFile(join(directory, input.key + ".json"), 512000)).toString(),
         );
         const result = KaraokeTimingSchema.parse({ state: "ready", times: cached });
-        if (result.state === "ready") validateTimes(input, result.times);
+        if (result.state === "ready") {
+          const times = validateTimes(input, result.times);
+          return {
+            state: "ready",
+            times: input.rows.map((index) => (index === null ? [] : times[index]!)),
+          };
+        }
         return result;
       } catch {
         /* A stale or incomplete cache is never displayed. */

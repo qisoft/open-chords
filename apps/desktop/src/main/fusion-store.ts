@@ -29,6 +29,31 @@ const size = async (path: string) => {
   if (stat && (!stat.isFile() || stat.nlink !== 1)) throw Error("Invalid Fusion file");
   return stat?.size ?? 0;
 };
+// Check one component at a time: recursive mkdir follows existing symlinks
+// and Windows junctions before the leaf can be inspected.
+async function checkDirectory(path: string, create = false): Promise<boolean> {
+  if (create)
+    await mkdir(path, { mode: 0o700 }).catch((error: unknown) => {
+      if (!(error instanceof Error && "code" in error && error.code === "EEXIST")) throw error;
+    });
+  const stat = await lstat(path).catch((error: unknown) => {
+    if (!create && error instanceof Error && "code" in error && error.code === "ENOENT")
+      return null;
+    throw error;
+  });
+  if (!stat) return false;
+  if (!stat.isDirectory()) throw Error("Invalid Fusion directory");
+  return true;
+}
+
+async function assetParents(base: string, name: string, create = false) {
+  let parent = base;
+  for (const component of name.split("/").slice(0, -1)) {
+    parent = join(parent, component);
+    if (!(await checkDirectory(parent, create))) break;
+  }
+}
+
 const exists = async (path: string) => !!(await lstat(path).catch(() => null));
 const clear = (path: string) => rm(path, { recursive: true, force: true });
 async function hash(path: string, signal?: AbortSignal) {
@@ -90,6 +115,7 @@ async function download(
   path: string,
   signal: AbortSignal,
   progress: (n: number) => void,
+  beforeWrite: () => Promise<void>,
 ) {
   let offset = await size(path);
   let url = new URL(asset.url);
@@ -129,6 +155,13 @@ async function download(
       throw Error("range");
     }
     if (!response.body) throw Error("body");
+    try {
+      await beforeWrite();
+      await size(path);
+    } catch (error) {
+      await response.body.cancel();
+      throw error;
+    }
     await pipeline(
       response.body,
       async function* (chunks) {
@@ -204,6 +237,7 @@ export class FusionStore {
       return undefined;
     const store = new FusionStore(stateRoot, network, resources, build, files);
     try {
+      await store.checkDirectories();
       if (!(await exists(store.active)) && (await exists(store.previous)))
         await rename(store.previous, store.active);
       if (await exists(store.previous)) await clear(store.previous);
@@ -220,6 +254,27 @@ export class FusionStore {
       store.stop();
       return undefined;
     }
+  }
+  private async checkDirectories() {
+    await checkDirectory(this.root, true);
+    for (const base of [this.active, this.previous, this.stage]) {
+      if (!(await checkDirectory(base))) continue;
+      for (const file of this.files) await assetParents(base, file.name);
+    }
+  }
+  private async stageParent(file: Asset) {
+    if (!(await checkDirectory(this.root)) || !(await checkDirectory(this.stage)))
+      throw Error("Missing Fusion staging directory");
+    await assetParents(this.stage, file.name, true);
+  }
+  private async dismiss() {
+    await checkDirectory(this.root, true);
+    const path = join(this.root, "dismissed");
+    if (!(await size(path))) {
+      await rm(path, { force: true });
+      await writeFile(path, "1", { flag: "wx", mode: 0o600 });
+    }
+    this.info.dismissed = true;
   }
   private async inspect() {
     const info = this.info;
@@ -251,6 +306,7 @@ export class FusionStore {
   }
   private async stageInputs(runtime: string, workspace: string, signal: AbortSignal) {
     try {
+      await this.checkDirectories();
       if (this.build.archive) {
         await this.verifyPackage(signal);
         const tar = join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe");
@@ -273,6 +329,7 @@ export class FusionStore {
     } catch (error) {
       if (!signal.aborted) {
         this.info.state = "update";
+        await this.checkDirectories();
         await rm(join(this.active, "installed"), { force: true });
         this.info.error =
           "Unable to verify the karaoke engine or models. Check free space and repair the installation.";
@@ -293,11 +350,7 @@ export class FusionStore {
   }
   async action(action: FusionAction) {
     const info = this.info;
-    if (action === "dismiss") {
-      await mkdir(this.root, { recursive: true });
-      await writeFile(join(this.root, "dismissed"), "1");
-      info.dismissed = true;
-    }
+    if (action === "dismiss") await this.dismiss();
     if (action === "pause" || action === "cancel") this.controller?.abort();
     if (action === "cancel") await this.task;
     if (!this.controller && ["install", "remove", "cancel"].includes(action)) {
@@ -309,14 +362,13 @@ export class FusionStore {
       delete info.error;
       info.state = action === "install" ? "downloading" : "removing";
       this.task = (async () => {
+        await this.checkDirectories();
         if (action === "install") await this.install(controller.signal);
         else {
           await clear(this.stage);
           if (action === "remove") {
             await clear(this.active);
-            await mkdir(this.root, { recursive: true });
-            await writeFile(join(this.root, "dismissed"), "1");
-            info.dismissed = true;
+            await this.dismiss();
           }
         }
         await this.inspect();
@@ -344,14 +396,16 @@ export class FusionStore {
     return this.task;
   }
   private async install(signal: AbortSignal) {
-    await mkdir(this.stage, { recursive: true, mode: 0o700 });
+    await checkDirectory(this.stage, true);
     let completed = 0;
     for (const file of this.files) {
       signal.throwIfAborted();
       const path = join(this.stage, file.name);
-      await mkdir(dirname(path), { recursive: true });
-      if ((await size(path)) >= file.bytes && (await hash(path, signal)) !== file.sha)
+      await this.stageParent(file);
+      if ((await size(path)) >= file.bytes && (await hash(path, signal)) !== file.sha) {
+        await this.stageParent(file);
         await clear(path);
+      }
       if (!(await size(path))) {
         for (const base of [this.active, join(homedir(), ".local/share/open-chords/karaoke-v1")]) {
           const source = join(base, file.name);
@@ -359,16 +413,25 @@ export class FusionStore {
             (await size(source).catch(() => 0)) === file.bytes &&
             (await hash(source, signal)) === file.sha
           ) {
+            await this.stageParent(file);
+            await size(path);
             await copyFile(source, path, constants.COPYFILE_FICLONE);
             break;
           }
         }
       }
       if ((await size(path)) < file.bytes)
-        await download(file, path, signal, (n) => {
-          this.info.received = completed + n;
-        });
+        await download(
+          file,
+          path,
+          signal,
+          (n) => {
+            this.info.received = completed + n;
+          },
+          () => this.stageParent(file),
+        );
       if ((await hash(path, signal)) !== file.sha) {
+        await this.stageParent(file);
         await clear(path);
         throw Error("model integrity");
       }
@@ -377,6 +440,7 @@ export class FusionStore {
     }
     this.info.state = "preparing";
     await this.verifyPackage(signal);
+    await this.checkDirectories();
     // Migrate old staging trees without ever running user-writable Python code.
     for (const name of ["py", "deps", "kara", "align.py", "installed"])
       await clear(join(this.stage, name));

@@ -1,6 +1,7 @@
 import { resolvePracticeLoop } from "./practice.ts";
 export {
   alignmentLanguage,
+  isLyricAnnotation,
   AlignmentRecipeSchema,
   AlignmentProvenanceSchema,
   LyricsAnchorSchema,
