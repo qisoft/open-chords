@@ -209,3 +209,43 @@ it("imports json3 cues with leading and repeated newlines without splitting thei
   ]);
   expect(() => parseProjectContract(project)).not.toThrow();
 });
+
+it("reissues usable subtitle candidates after the selected track fails to download", async () => {
+  let failed = false;
+  const discovery = await openLyricsDiscovery({
+    stateRoot: await root(),
+    fetch: async (url) => {
+      const endpoint = new URL(url instanceof Request ? url.url : url);
+      if (endpoint.pathname === "/watch") {
+        const captionTracks = ["en", "es"].map((languageCode) => ({
+          languageCode,
+          name: { simpleText: languageCode },
+          baseUrl: "https://www.youtube.com/api/timedtext?v=abcdefghijk&lang=" + languageCode,
+        }));
+        return new Response(
+          `ytInitialPlayerResponse = ${JSON.stringify({ captions: { playerCaptionsTracklistRenderer: { captionTracks } } })};`,
+        );
+      }
+      if (!failed) {
+        failed = true;
+        return new Response(null, { status: 503 });
+      }
+      return Response.json({
+        events: [{ tStartMs: 0, dDurationMs: 500, segs: [{ utf8: "Second track" }] }],
+      });
+    },
+  });
+  const search = () =>
+    discovery.search(
+      { provider: "youtube", query: "abcdefghijk" },
+      "generation_one",
+      "project_one",
+    );
+  const select = (id: string) => discovery.select(id, "generation_one", "project_one");
+  const previous = await search();
+  await expect(select(previous[0]!.id)).rejects.toThrow("provider unavailable");
+  await expect(select(previous[1]!.id)).rejects.toThrow("candidate expired");
+  const refreshed = await search();
+  expect(refreshed[1]!.id).not.toBe(previous[1]!.id);
+  await expect(select(refreshed[1]!.id)).resolves.toMatchObject({ input: { language: "es" } });
+});

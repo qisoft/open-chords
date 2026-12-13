@@ -585,10 +585,14 @@ export class LocalMediaService {
 
   async stageAnalysisInput(input: {
     destinationPath: string;
+    signal?: AbortSignal;
     projectId: string;
   }): Promise<{ durationSamples: number; sampleRate: number }> {
     return this.#runServiceOperation(async () => {
+      const { signal } = input;
+      signal?.throwIfAborted();
       const project = await this.#library.readProject(input.projectId);
+      signal?.throwIfAborted();
       const range = project.records.projectRange;
       const source = project.records.sources.find(({ id }) => id === range.sourceId);
       if (source?.identity.kind === "youtube") {
@@ -599,16 +603,20 @@ export class LocalMediaService {
             "Reopen the link to restore this recording",
           );
         try {
+          signal?.throwIfAborted();
           await mkdir(dirname(input.destinationPath), { recursive: true, mode: 0o700 });
           const file = await open(input.destinationPath, "wx", 0o600);
           try {
             await file.writeFile(
               canonicalWavHeader(recording.endSourceSample, recording.sampleRate),
             );
-            for (let offset = 0; offset < pcm.length; offset += HASH_CHUNK_BYTES)
-              await file.writeFile(
-                await pcm.read(offset, Math.min(pcm.length, offset + HASH_CHUNK_BYTES)),
-              );
+            for (let offset = 0; offset < pcm.length; offset += HASH_CHUNK_BYTES) {
+              signal?.throwIfAborted();
+              const chunk = await pcm.read(offset, Math.min(pcm.length, offset + HASH_CHUNK_BYTES));
+              signal?.throwIfAborted();
+              await file.writeFile(chunk);
+            }
+            signal?.throwIfAborted();
             await file.sync();
             return { durationSamples: recording.endSourceSample, sampleRate: recording.sampleRate };
           } catch (error) {
@@ -636,35 +644,45 @@ export class LocalMediaService {
       if (locator === undefined) {
         throw new LocalMediaCapabilityUnavailableError("Project Source Locator is unavailable");
       }
-      const lease = await this.#verifyLocalWav(locator.path);
-      const durationSamples = range.endSourceSample - range.startSourceSample;
-      await mkdir(dirname(input.destinationPath), { recursive: true, mode: 0o700 });
-      const staged = await open(input.destinationPath, "wx", 0o600);
+      const lease = await this.#verifyLocalWav(locator.path, signal);
       try {
-        const media = lease.media;
-        if (media.byteFingerprint !== source.identity.fingerprint) {
-          throw new LocalMediaChangedError("Project Source Locator no longer matches its identity");
+        signal?.throwIfAborted();
+        const durationSamples = range.endSourceSample - range.startSourceSample;
+        await mkdir(dirname(input.destinationPath), { recursive: true, mode: 0o700 });
+        signal?.throwIfAborted();
+        const staged = await open(input.destinationPath, "wx", 0o600);
+        try {
+          const media = lease.media;
+          if (media.byteFingerprint !== source.identity.fingerprint) {
+            throw new LocalMediaChangedError(
+              "Project Source Locator no longer matches its identity",
+            );
+          }
+          await staged.write(canonicalWavHeader(durationSamples, media.sampleRate));
+          const chunkSamples = Math.min(durationSamples, HASH_CHUNK_BYTES / 2);
+          for (let startProjectSample = 0; startProjectSample < durationSamples;) {
+            signal?.throwIfAborted();
+            const endProjectSample = Math.min(durationSamples, startProjectSample + chunkSamples);
+            const bytes = await this.#readVerifiedBytes(
+              media,
+              media.dataOffset + (range.startSourceSample + startProjectSample) * 2,
+              media.dataOffset + (range.startSourceSample + endProjectSample) * 2,
+            );
+            signal?.throwIfAborted();
+            await staged.write(bytes);
+            startProjectSample = endProjectSample;
+          }
+          signal?.throwIfAborted();
+          await staged.sync();
+          return { durationSamples, sampleRate: media.sampleRate };
+        } catch (error) {
+          await staged.close().catch(() => undefined);
+          await rm(input.destinationPath, { force: true }).catch(() => undefined);
+          throw error;
+        } finally {
+          await staged.close().catch(() => undefined);
         }
-        await staged.write(canonicalWavHeader(durationSamples, media.sampleRate));
-        const chunkSamples = Math.min(durationSamples, HASH_CHUNK_BYTES / 2);
-        for (let startProjectSample = 0; startProjectSample < durationSamples;) {
-          const endProjectSample = Math.min(durationSamples, startProjectSample + chunkSamples);
-          const bytes = await this.#readVerifiedBytes(
-            media,
-            media.dataOffset + (range.startSourceSample + startProjectSample) * 2,
-            media.dataOffset + (range.startSourceSample + endProjectSample) * 2,
-          );
-          await staged.write(bytes);
-          startProjectSample = endProjectSample;
-        }
-        await staged.sync();
-        return { durationSamples, sampleRate: media.sampleRate };
-      } catch (error) {
-        await staged.close().catch(() => undefined);
-        await rm(input.destinationPath, { force: true }).catch(() => undefined);
-        throw error;
       } finally {
-        await staged.close().catch(() => undefined);
         await releaseLeasesSuppressingCleanupErrors([lease]);
         await this.#cleanup.retryFailed();
       }
@@ -1119,8 +1137,8 @@ export class LocalMediaService {
     });
   }
 
-  #verifyLocalWav(path: string): Promise<VerifiedMediaLease> {
-    return verifyLocalWav(path, this.#fileSystem, this.#cleanup);
+  #verifyLocalWav(path: string, signal?: AbortSignal): Promise<VerifiedMediaLease> {
+    return verifyLocalWav(path, this.#fileSystem, this.#cleanup, signal);
   }
 
   async #runGenerationOperation<T>(generationId: string, operation: () => Promise<T>): Promise<T> {
@@ -1191,7 +1209,9 @@ async function verifyLocalWav(
   candidatePath: string,
   fileSystem: LocalMediaFileSystem,
   cleanup: MediaHandleCleanup,
+  signal?: AbortSignal,
 ): Promise<VerifiedMediaLease> {
+  signal?.throwIfAborted();
   const path = resolve(candidatePath);
   const ancestorsBefore = await inspectPathAncestors(path, fileSystem);
   await assertSamePathAncestors(ancestorsBefore, fileSystem);
@@ -1209,6 +1229,7 @@ async function verifyLocalWav(
       throw new Error("Selected media size is unsupported");
     }
     const byteSize = Number(before.size);
+    signal?.throwIfAborted();
     const probe = Buffer.alloc(Math.min(byteSize, MAX_PROBE_BYTES));
     const { bytesRead } = await handle.read(probe, 0, probe.length, 0);
     const format = parseCanonicalWav(probe.subarray(0, bytesRead), byteSize);
@@ -1216,8 +1237,10 @@ async function verifyLocalWav(
     const audioHash = createHash("sha256");
     const chunk = Buffer.alloc(Math.min(byteSize, HASH_CHUNK_BYTES));
     for (let position = 0; position < byteSize;) {
+      signal?.throwIfAborted();
       const length = Math.min(chunk.length, byteSize - position);
       const read = await handle.read(chunk, 0, length, position);
+      signal?.throwIfAborted();
       if (read.bytesRead !== length) throw new Error("Selected media changed while reading");
       const bytes = chunk.subarray(0, read.bytesRead);
       byteHash.update(bytes);

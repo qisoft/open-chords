@@ -157,6 +157,7 @@ export function ProjectWorkspace({
     snapshot.projectRevisionId,
     audioRef,
     clock,
+    volume,
   );
   const regionElements = useRef(new Map<string, HTMLButtonElement>());
   const timelineOwnedFocus = useRef(false);
@@ -592,7 +593,10 @@ export function ProjectWorkspace({
             </TimelineSurface>
 
             <fieldset
-              hidden={!!songTitle && !timeline.regions.some((r) => r.kind === "bar")}
+              hidden={
+                !!songTitle && !practice.loop && !timeline.regions.some((r) => r.kind === "bar")
+              }
+              disabled={settingsDisabled}
               className="selection-actions"
               aria-label="Timeline selection actions"
             >
@@ -745,7 +749,7 @@ export function ProjectWorkspace({
             />
             <PracticeControls
               project={snapshot.project}
-              pending={practicePending}
+              pending={settingsDisabled}
               change={(action) => void changePractice(action)}
               clock={clock}
             />

@@ -245,6 +245,18 @@ it("propagates a manual boundary through conflicting automatic neighbors", () =>
     ],
     100,
   );
+  content.lines[1] = { ...line, previewEligible: false, startSample: null, endSample: null };
+  content.lines[2] = { ...line, previewEligible: false, startSample: 350, endSample: 900 };
+  const skipped = withCorrectedWords(
+    content,
+    [
+      [100, 200, 400],
+      [410, 420, 430],
+      [700, 810, 900],
+    ],
+    100,
+  );
+  expect(skipped.lines[0]!.endSample).toBe(300);
   expect(playback.lines.map((l) => [l.startSample, l.endSample])).toEqual([
     [0, 300],
     [300, 600],

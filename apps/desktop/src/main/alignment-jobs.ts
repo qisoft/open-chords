@@ -124,6 +124,45 @@ export type AlignmentWorker = (input: {
   reportStage: (stage: NonNullable<Job["stage"]>) => Promise<void>;
 }) => Promise<unknown>;
 
+const MAX_HISTORY_BYTES = 4 * 1024 * 1024;
+const MAX_JOBS = 1000;
+// Covers timestamps, status, failure details and the deterministic alignment ID.
+const RUNNING_RESERVE = 512;
+
+function trimHistory(next: Job[], active: ReadonlyMap<string, AbortController>, preserve?: string) {
+  const serialized = canonicalSerialize(next);
+  let total = Buffer.byteLength(serialized);
+  for (const job of next) {
+    if (job.state === "queued") total += RUNNING_RESERVE;
+    if (job.state === "running") total += RUNNING_RESERVE / 2 - (job.stage?.length ?? 0);
+  }
+  if (total <= MAX_HISTORY_BYTES && next.length <= MAX_JOBS) return { next, bytes: serialized };
+  // Project revisions own published provenance. Evict old terminal history
+  // before interrupted requests which the user might still want to confirm.
+  const candidates = next.filter(
+    (job) =>
+      job.state !== "queued" &&
+      job.state !== "running" &&
+      !job.circuitOpen &&
+      !active.has(job.id) &&
+      job.id !== preserve,
+  );
+  const removed = new Set<string>();
+  for (const job of candidates.sort((a, b) => retentionPriority(a) - retentionPriority(b))) {
+    if (total <= MAX_HISTORY_BYTES && next.length - removed.size <= MAX_JOBS) break;
+    removed.add(job.id);
+    // Standalone encoding excludes outer indentation, so this is a lower bound.
+    total -= Buffer.byteLength(canonicalSerialize(job));
+  }
+  if (total > MAX_HISTORY_BYTES || next.length - removed.size > MAX_JOBS)
+    throw new Error("Alignment Job storage limit reached");
+  const kept = next.filter((job) => !removed.has(job.id));
+  return { next: kept, bytes: canonicalSerialize(kept) };
+}
+function retentionPriority(job: Job) {
+  return job.state === "awaiting_confirmation" || job.state === "retryable" ? 1 : 0;
+}
+
 export async function openAlignmentJobs(options: Options) {
   const root = join(options.stateRoot, "alignment-jobs");
   await mkdir(root, { recursive: true });
@@ -132,12 +171,12 @@ export async function openAlignmentJobs(options: Options) {
   let jobs: Job[] = [];
   try {
     const stat = await lstat(path);
-    if (!stat.isFile() || stat.size > 4 * 1024 * 1024)
+    if (!stat.isFile() || stat.size > MAX_HISTORY_BYTES)
       throw new Error("Invalid Alignment Job state");
     jobs = z
       .array(jobSchema)
-      .max(1000)
-      .parse(JSON.parse((await readBoundedFile(path, 4 * 1024 * 1024)).toString("utf8")));
+      .max(MAX_JOBS)
+      .parse(JSON.parse((await readBoundedFile(path, MAX_HISTORY_BYTES)).toString("utf8")));
     if (
       new Set(jobs.map((job) => job.id)).size !== jobs.length ||
       new Set(jobs.map((job) => job.key)).size !== jobs.length ||
@@ -164,10 +203,8 @@ export async function openAlignmentJobs(options: Options) {
     );
     return next;
   };
-  async function persist(next: Job[]) {
-    const bytes = canonicalSerialize(next);
-    if (Buffer.byteLength(bytes) > 4 * 1024 * 1024)
-      throw new Error("Alignment Job storage limit reached");
+  async function persist(input: Job[], preserve?: string) {
+    const { next, bytes } = trimHistory(input, controllers, preserve);
     const temporary = join(root, `state-${randomUUID()}.tmp`);
     try {
       const handle = await open(temporary, "wx", 0o600);
@@ -583,7 +620,6 @@ export async function openAlignmentJobs(options: Options) {
               publishedAlignment(project, existing)?.id === existing.alignmentId))
         )
           return structuredClone(existing);
-        if (!existing && jobs.length >= 1000) throw new Error("Alignment Job limit reached");
         const reasons = await blockedReasons(recipe);
         const job = jobSchema.parse({
           id: existing?.id ?? `alignment_job_${randomUUID().replaceAll("-", "")}`,
@@ -594,6 +630,7 @@ export async function openAlignmentJobs(options: Options) {
         });
         await persist(
           existing ? jobs.map((item) => (item.id === existing.id ? job : item)) : [...jobs, job],
+          job.id,
         );
         return structuredClone(job);
       });

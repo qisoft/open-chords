@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { join } from "node:path";
 
 import { AnalysisRecipeSchema, canonicalSerialize } from "@open-chords/domain";
@@ -49,8 +49,39 @@ function songRecipe(runtimeHash: string) {
   });
 }
 
+// One library is opened per desktop session. Serialize access to per-project
+// stores and share the security breaker across every song using this runtime.
+type RecognitionSession = { id: string; blocked: boolean; tail: Promise<void> };
+const sessions = new WeakMap<ProjectLibrary, RecognitionSession>();
+
 export async function recognizeChords(
-  options: Pick<SongOptions, "runtime" | "library" | "stateRoot" | "signal">,
+  options: SongOptions,
+  projectId: string,
+  media: LocalMediaService,
+  review?: (revisionId: string) => Promise<void>,
+) {
+  options.signal.throwIfAborted();
+  const session = sessions.get(options.library) ?? {
+    id: randomUUID(),
+    blocked: false,
+    tail: Promise.resolve(),
+  };
+  sessions.set(options.library, session);
+  const request = session.tail.then(() => {
+    options.signal.throwIfAborted();
+    if (session.blocked) return false;
+    return recognizeInSession(session, options, projectId, media, review);
+  });
+  session.tail = request.then(
+    () => undefined,
+    () => undefined,
+  );
+  return request;
+}
+
+async function recognizeInSession(
+  session: RecognitionSession,
+  options: SongOptions,
   projectId: string,
   media: LocalMediaService,
   review?: (revisionId: string) => Promise<void>,
@@ -58,13 +89,23 @@ export async function recognizeChords(
   const platform = process.platform;
   if (platform !== "darwin" && platform !== "win32") throw new Error("Unsupported platform");
   const runtime = options.runtime;
-  const containment = verifyContainmentRuntime(
-    runtime.containmentRoot,
-    runtime.containmentManifestHash,
-    platform,
-    runtime.bridgePath,
+  function verify<T>(inspect: () => T) {
+    try {
+      return inspect();
+    } catch (error) {
+      session.blocked = true;
+      throw error;
+    }
+  }
+  const containment = verify(() =>
+    verifyContainmentRuntime(
+      runtime.containmentRoot,
+      runtime.containmentManifestHash,
+      platform,
+      runtime.bridgePath,
+    ),
   );
-  verifyPackagedSidecarRuntime(runtime.runtimeRoot, runtime.runtimeManifestHash);
+  verify(() => verifyPackagedSidecarRuntime(runtime.runtimeRoot, runtime.runtimeManifestHash));
   options.signal.throwIfAborted();
   const allocation = await prepareAlignmentWorkspace(
     options.stateRoot,
@@ -72,13 +113,14 @@ export async function recognizeChords(
     containment.helperPath,
     runtime.runtimeRoot,
   );
+  let analysis: LocalAnalysisService | undefined;
   try {
     const { prepared } = allocation;
-    const installed = verifyPackagedSidecarRuntime(
-      prepared.runtimeRoot,
-      runtime.runtimeManifestHash,
+    const installed = verify(() =>
+      verifyPackagedSidecarRuntime(prepared.runtimeRoot, runtime.runtimeManifestHash),
     );
-    const analysis = await LocalAnalysisService.open({
+    analysis = await LocalAnalysisService.open({
+      runtimeSessionId: session.id,
       library: options.library,
       media,
       stateRoot: join(options.stateRoot, "song-analysis", projectId),
@@ -111,6 +153,7 @@ export async function recognizeChords(
       await review?.(result.job.publishedAnalysisRevisionId);
     return result.job.state === "succeeded";
   } finally {
-    await cleanupJournaledWorkspace(allocation);
+    if (analysis?.circuitOpen || analysis?.cleanupPending) session.blocked = true;
+    if (!analysis?.cleanupPending) await cleanupJournaledWorkspace(allocation);
   }
 }

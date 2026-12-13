@@ -66,6 +66,12 @@ export function PlayerShortcuts({
       const target = event.target;
       if (
         target instanceof Element &&
+        target.matches(".lyrics-viewport") &&
+        ["ArrowUp", "ArrowDown", "Space"].includes(event.code)
+      )
+        return;
+      if (
+        target instanceof Element &&
         target.closest("textarea,input:not([type=range]),[contenteditable=true],[role=textbox]")
       )
         return;

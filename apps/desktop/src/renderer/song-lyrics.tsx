@@ -48,6 +48,8 @@ export function SongLyrics({
   const projectId = snapshot.project.id;
   const [provider, setProvider] = useState<"youtube" | "lrclib">(query ? "lrclib" : "youtube");
   const [candidates, setCandidates] = useState<LyricsCandidate[]>([]);
+  const [retry, setRetry] = useState(0);
+  const revision = useRef<string | null>(snapshot.projectRevisionId);
   const [status, setStatus] = useState("Searching…");
   const [saving, setSaving] = useState(false);
   const [pending, setPending] = useState(true);
@@ -58,6 +60,27 @@ export function SongLyrics({
       setPending(true);
       setCandidates([]);
       setStatus("Searching…");
+      if (retry > 0 || !revision.current) {
+        const latest = await api.project.getSnapshot(projectId).catch(() => undefined);
+        if (!current) return;
+        if (
+          !latest ||
+          latest.type !== "project.snapshot" ||
+          latest.project.id !== projectId ||
+          !latest.project.activeView ||
+          latest.project.activeView.lyricsDocumentId ||
+          latest.project.lyricsDocuments.length
+        ) {
+          setPending(false);
+          setStatus(
+            latest?.type === "project.snapshot"
+              ? "This project has changed. Continue to the editor to review its lyrics."
+              : "Could not reload this project. Search again or continue.",
+          );
+          return;
+        }
+        revision.current = latest.projectRevisionId;
+      }
       const response = await api.lyrics
         .perform({
           type: "search",
@@ -93,16 +116,18 @@ export function SongLyrics({
       current = false;
       void api.lyrics.perform({ type: "cancel" }).catch(() => undefined);
     };
-  }, [api, projectId, provider, query, videoId]);
+  }, [api, projectId, provider, query, videoId, retry]);
   async function select(candidate: LyricsCandidate) {
-    if (selecting.current) return;
+    if (selecting.current || !revision.current) return;
     selecting.current = true;
+    // Selecting consumes the entire set of provider IDs, even on a failed download.
+    setCandidates([]);
     setSaving(true);
     const response = await api.lyrics
       .perform({
         type: "select",
         projectId,
-        expectedProjectRevisionId: snapshot.projectRevisionId,
+        expectedProjectRevisionId: revision.current,
         candidateId: candidate.id,
         language: candidate.language,
       })
@@ -111,12 +136,13 @@ export function SongLyrics({
       onDone();
       return;
     }
+    revision.current = null;
     selecting.current = false;
     setSaving(false);
     setStatus(
       response?.type === "desktop.error"
         ? response.message
-        : "Could not save this track. Choose another or continue.",
+        : "Could not save this track. Search again or continue.",
     );
   }
   return (
@@ -155,6 +181,11 @@ export function SongLyrics({
           >
             YouTube subtitles
           </button>
+          {!saving && !pending && !candidates.length && (
+            <button type="button" onClick={() => setRetry((count) => count + 1)}>
+              Search again
+            </button>
+          )}
           <output>{saving ? "Saving…" : status}</output>
           <ul aria-label="Lyrics candidates">
             {candidates.map((candidate) => (

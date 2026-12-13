@@ -32,6 +32,7 @@ function App() {
   const committed = useSyncExternalStore(subscribeCommitted, getCommittedSnapshot);
   const [busy, setBusy] = useState(false);
   const choosingLocal = useRef(false);
+  const localEpoch = useRef(0);
   const [error, setError] = useState<string | null>(null);
   const [page, setPage] = useState<"library" | "add" | "player">("library");
   const [analyzing, setAnalyzing] = useState(false);
@@ -41,6 +42,7 @@ function App() {
     message: string | undefined;
   } | null>(null);
   const switchSong = async (id: string, message?: string) => {
+    localEpoch.current++;
     setPendingSong(null);
     setError(message ?? null);
     setPage("player");
@@ -56,7 +58,7 @@ function App() {
   const archiveImport = useArchiveImport(api, openSong);
   const analysisEpoch = useRef(0);
   const analyze = async (id: string) => {
-    if (!api || analyzing) return;
+    if (!api || analyzing || draftOpen.current) return;
     const epoch = ++analysisEpoch.current;
     setAnalyzing(true);
     try {
@@ -96,11 +98,13 @@ function App() {
       projectStore === null
     )
       return;
+    const epoch = ++localEpoch.current;
     choosingLocal.current = true;
     setBusy(true);
     setError(null);
     try {
       const selected = await api.media.pickLocalFile();
+      if (epoch !== localEpoch.current) return;
       if (selected.type === "desktop.error") throw new Error(selected.message);
       if (selected.type === "media.selection_cancelled") return;
       const created = await api.media.createProject({
@@ -108,10 +112,12 @@ function App() {
         endSourceSample: selected.durationSamples,
         startSourceSample: 0,
       });
+      if (epoch !== localEpoch.current) return;
       if (created.type === "desktop.error") throw new Error(created.message);
       await analyze(created.projectId);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Could not create the Project");
+      if (epoch === localEpoch.current)
+        setError(cause instanceof Error ? cause.message : "Could not create the Project");
     } finally {
       choosingLocal.current = false;
       setBusy(false);
@@ -128,6 +134,7 @@ function App() {
     );
   }
   const home = () => {
+    localEpoch.current++;
     setPage("library");
     setError(null);
   };
@@ -154,7 +161,7 @@ function App() {
         local
         onCancel={() => {
           analysisEpoch.current++;
-          void api.youtube.perform({ type: "cancel_song" });
+          void api.youtube.perform({ type: "cancel_song" }).catch(() => undefined);
           setAnalyzing(false);
         }}
       />

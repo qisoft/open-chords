@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { dirname, join, relative } from "node:path";
 
 import {
@@ -14,7 +14,12 @@ import {
 import { z } from "zod";
 
 import { AnalysisJobs, AnalysisRunError, type AnalysisJobSnapshot } from "./analysis-jobs.ts";
-import { withCpuWork } from "./cpu-work.ts";
+import { readBoundedFile } from "./bounded-file.ts";
+import {
+  withCpuWork,
+  CpuWorkCleanupFailure,
+  blockCpuWorkAfterIncompleteCleanup,
+} from "./cpu-work.ts";
 import {
   LocalMediaCapabilityUnavailableError,
   LocalMediaChangedError,
@@ -85,7 +90,7 @@ export function createSidecarContainedAnalyzer(options: {
         });
         active.set(input.attemptId, { client, finished });
         let candidate: AnalyzerResult | undefined;
-        let failure: AnalysisRunError | undefined;
+        let failure: AnalysisRunError | CpuWorkCleanupFailure | undefined;
         try {
           const identity = idFactory();
           const result = await client.runSession(
@@ -109,8 +114,8 @@ export function createSidecarContainedAnalyzer(options: {
         }
         try {
           await client.dispose();
-        } catch (error) {
-          if (failure === undefined) failure = normalizeAnalyzerFailure(error, input.signal);
+        } catch {
+          failure = new CpuWorkCleanupFailure();
         }
         active.delete(input.attemptId);
         finish();
@@ -129,6 +134,7 @@ export function createSidecarContainedAnalyzer(options: {
 }
 
 type LocalAnalysisOptions = {
+  runtimeSessionId?: string;
   analyzer: LocalContainedAnalyzer;
   attemptTimeoutMs?: number;
   idFactory?: () => string;
@@ -143,7 +149,19 @@ export class LocalAnalysisService {
   readonly #jobs: AnalysisJobs;
   readonly #media: LocalMediaService;
 
-  private constructor(jobs: AnalysisJobs, media: LocalMediaService) {
+  readonly #runner: ReturnType<typeof createLocalAnalysisRunner>;
+  get cleanupPending() {
+    return this.#runner.cleanupPending;
+  }
+  get circuitOpen() {
+    return this.#jobs.circuitBreaker() !== null;
+  }
+  private constructor(
+    jobs: AnalysisJobs,
+    media: LocalMediaService,
+    runner: ReturnType<typeof createLocalAnalysisRunner>,
+  ) {
+    this.#runner = runner;
     this.#jobs = jobs;
     this.#media = media;
   }
@@ -152,6 +170,7 @@ export class LocalAnalysisService {
     const runner = createLocalAnalysisRunner(options);
     const jobs = await AnalysisJobs.open({
       authority: options.library,
+      ...(options.runtimeSessionId ? { runtimeSessionId: options.runtimeSessionId } : {}),
       ...(options.attemptTimeoutMs === undefined
         ? {}
         : { attemptTimeoutMs: options.attemptTimeoutMs }),
@@ -167,7 +186,7 @@ export class LocalAnalysisService {
       runner,
       stateRoot: options.stateRoot,
     });
-    return new LocalAnalysisService(jobs, options.media);
+    return new LocalAnalysisService(jobs, options.media, runner);
   }
 
   async analyzeProject(input: {
@@ -187,6 +206,22 @@ export class LocalAnalysisService {
     try {
       if (signal?.aborted) abort();
       signal?.throwIfAborted();
+      if (job.state === "blocked" && !this.circuitOpen) {
+        const previous = this.#jobs.get(job.id).attempts.at(-1)?.failure;
+        // Older versions persisted transient staging failures as internal_error.
+        // A security failure can only reach this branch in a fresh session.
+        if (
+          !previous ||
+          job.blockedDependencies.length ||
+          previous.classification === "blocked_input" ||
+          previous.classification === "resource_limit" ||
+          (previous.stage === "preflight" && previous.classification === "internal_error") ||
+          ["containment_violation", "protocol_violation", "integrity_violation"].includes(
+            previous.classification,
+          )
+        )
+          job = await this.#jobs.refreshBlockedDependencies(job.id);
+      }
       if (job.state === "retryable" || job.state === "cancelled")
         job = await this.#jobs.retry(job.id);
       signal?.throwIfAborted();
@@ -231,87 +266,125 @@ export class LocalAnalysisService {
 }
 
 function createLocalAnalysisRunner(options: LocalAnalysisOptions) {
-  return {
-    async run(input: {
-      attemptId: string;
-      job: AnalysisJobSnapshot;
-      reportProgress: Parameters<LocalContainedAnalyzer["analyze"]>[0]["reportProgress"];
-      signal: AbortSignal;
-    }) {
-      await mkdir(options.workspaceRoot, { recursive: true, mode: 0o700 });
-      // Attempt identity is durable Job/Manifest data. The disposable directory
-      // gets a short, exclusively allocated name for native Windows tools.
-      const workspace = await mkdtemp(join(options.workspaceRoot, "a-"));
-      const inputPath = join(workspace, "input", "source-media");
+  let cleanupPending = false;
+  const active = new Map<string, Promise<void>>();
+  async function execute(input: {
+    attemptId: string;
+    job: AnalysisJobSnapshot;
+    reportProgress: Parameters<LocalContainedAnalyzer["analyze"]>[0]["reportProgress"];
+    signal: AbortSignal;
+  }) {
+    input.signal.throwIfAborted();
+    await mkdir(options.workspaceRoot, { recursive: true, mode: 0o700 });
+    // Attempt identity is durable Job/Manifest data. The disposable directory
+    // gets a short, exclusively allocated name for native Windows tools.
+    const workspace = await mkdtemp(join(options.workspaceRoot, "a-"));
+    const inputPath = join(workspace, "input", "source-media");
+    try {
+      let staged: { durationSamples: number; sampleRate: number };
       try {
-        let staged: { durationSamples: number; sampleRate: number };
-        try {
-          staged = await options.media.stageAnalysisInput({
-            destinationPath: inputPath,
-            projectId: input.job.projectId,
-          });
-        } catch (error) {
-          if (
-            error instanceof LocalMediaCapabilityUnavailableError ||
-            error instanceof LocalMediaChangedError
-          ) {
-            throw new AnalysisRunError({
-              classification: "blocked_input",
-              message: "Verified Project Source is unavailable or changed",
-              nextAction: "check_input",
-              retryable: true,
-              stage: "preflight",
-            });
-          }
-          if (error instanceof LocalMediaRangeError || error instanceof LocalMediaReadLimitError) {
-            throw new AnalysisRunError({
-              classification: "unsupported_input",
-              message: "Project Range cannot be staged within local analysis limits",
-              nextAction: "check_input",
-              retryable: false,
-              stage: "preflight",
-            });
-          }
-          throw error;
-        }
-        const analyzerOutput = await options.analyzer.analyze({
-          attemptId: input.attemptId,
-          inputPath,
-          jobId: input.job.id,
-          recipe: input.job.recipe,
-          reportProgress: input.reportProgress,
+        input.signal.throwIfAborted();
+        staged = await options.media.stageAnalysisInput({
           signal: input.signal,
+          destinationPath: inputPath,
+          projectId: input.job.projectId,
         });
-        let raw: AnalyzerResult;
-        let timeline: MusicalTimeline;
-        try {
-          raw = AnalyzerResultSchema.parse(analyzerOutput);
-          if (
-            raw.durationSamples !== staged.durationSamples ||
-            raw.sampleRate !== staged.sampleRate ||
-            canonicalSerialize(raw.recipe) !== canonicalSerialize(input.job.recipe)
-          ) {
-            throw new Error("Contained analyzer result does not match its staged Project input");
-          }
-          timeline = parseAnalysisTimeline(raw.timeline, raw.durationSamples);
-        } catch {
+      } catch (error) {
+        if (
+          error instanceof LocalMediaCapabilityUnavailableError ||
+          error instanceof LocalMediaChangedError
+        ) {
           throw new AnalysisRunError({
-            classification: "invalid_output",
-            message: "Contained analyzer result failed main validation",
-            nextAction: "repair_installation",
-            retryable: false,
-            stage: "main_validation",
+            classification: "blocked_input",
+            message: "Verified Project Source is unavailable or changed",
+            nextAction: "check_input",
+            retryable: true,
+            stage: "preflight",
           });
         }
-        return buildCandidate(input, raw, timeline, options.now?.() ?? new Date());
+        if (error instanceof LocalMediaRangeError || error instanceof LocalMediaReadLimitError) {
+          throw new AnalysisRunError({
+            classification: "unsupported_input",
+            message: "Project Range cannot be staged within local analysis limits",
+            nextAction: "check_input",
+            retryable: false,
+            stage: "preflight",
+          });
+        }
+        throw error;
+      }
+      input.signal.throwIfAborted();
+      const analyzerOutput = await options.analyzer.analyze({
+        attemptId: input.attemptId,
+        inputPath,
+        jobId: input.job.id,
+        recipe: input.job.recipe,
+        reportProgress: input.reportProgress,
+        signal: input.signal,
+      });
+      let raw: AnalyzerResult;
+      let timeline: MusicalTimeline;
+      try {
+        raw = AnalyzerResultSchema.parse(analyzerOutput);
+        if (
+          raw.durationSamples !== staged.durationSamples ||
+          raw.sampleRate !== staged.sampleRate ||
+          canonicalSerialize(raw.recipe) !== canonicalSerialize(input.job.recipe)
+        ) {
+          throw new Error("Contained analyzer result does not match its staged Project input");
+        }
+        timeline = parseAnalysisTimeline(raw.timeline, raw.durationSamples);
+      } catch {
+        throw new AnalysisRunError({
+          classification: "invalid_output",
+          message: "Contained analyzer result failed main validation",
+          nextAction: "repair_installation",
+          retryable: false,
+          stage: "main_validation",
+        });
+      }
+      return buildCandidate(input, raw, timeline, options.now?.() ?? new Date());
+    } catch (error) {
+      if (error instanceof CpuWorkCleanupFailure) cleanupPending = true;
+      throw error;
+    } finally {
+      if (!cleanupPending) await rm(workspace, { force: true, recursive: true });
+    }
+  }
+  return {
+    get cleanupPending() {
+      return cleanupPending;
+    },
+    async run(input: Parameters<typeof execute>[0]) {
+      const task = execute(input);
+      active.set(
+        input.attemptId,
+        task.then(
+          () => undefined,
+          () => undefined,
+        ),
+      );
+      try {
+        return await task;
+      } catch (error) {
+        if (error instanceof CpuWorkCleanupFailure) blockCpuWorkAfterIncompleteCleanup();
+        if (input.signal.aborted && !cleanupPending) throw input.signal.reason;
+        throw stagingFailure(error) ?? error;
       } finally {
-        await rm(workspace, { force: true, recursive: true });
+        active.delete(input.attemptId);
       }
     },
-    terminateAndWait: (input: {
-      attemptId: string;
-      reason: "cancelled" | "deadline" | "interrupted";
-    }) => options.analyzer.terminateAndWait(input),
+    async terminateAndWait(input: Parameters<LocalContainedAnalyzer["terminateAndWait"]>[0]) {
+      const finished = active.get(input.attemptId);
+      try {
+        await options.analyzer.terminateAndWait(input);
+      } catch {
+        cleanupPending = true;
+        blockCpuWorkAfterIncompleteCleanup();
+      }
+      await finished;
+      if (cleanupPending) throw new CpuWorkCleanupFailure();
+    },
   };
 }
 
@@ -395,7 +468,15 @@ async function readAnalysisResult(
       stage: "main_validation",
     });
   }
-  const bytes = await readFile(path);
+  const bytes = await readBoundedFile(path, artifact.byteSize).catch(() => {
+    throw new AnalysisRunError({
+      classification: "integrity_violation",
+      message: "Analysis result failed bounded verification",
+      nextAction: "repair_installation",
+      retryable: false,
+      stage: "main_validation",
+    });
+  });
   const actualHash = createHash("sha256").update(bytes).digest("hex");
   if (bytes.byteLength !== artifact.byteSize || actualHash !== artifact.sha256) {
     throw new AnalysisRunError({
@@ -419,7 +500,43 @@ async function readAnalysisResult(
   }
 }
 
-function normalizeAnalyzerFailure(error: unknown, signal: AbortSignal): AnalysisRunError {
+function stagingFailure(error: unknown) {
+  if (!(error instanceof Error && "code" in error && typeof error.code === "string"))
+    return undefined;
+  const storage = ["ENOSPC", "EDQUOT", "EMFILE", "ENFILE"].includes(error.code);
+  if (
+    !storage &&
+    ![
+      "ENOENT",
+      "ENODEV",
+      "ENXIO",
+      "EIO",
+      "EACCES",
+      "EPERM",
+      "EBUSY",
+      "ESTALE",
+      "ENOTDIR",
+      "EROFS",
+    ].includes(error.code)
+  )
+    return undefined;
+  return new AnalysisRunError({
+    classification: storage ? "resource_limit" : "blocked_input",
+    message: storage
+      ? "Insufficient resources to stage audio"
+      : "Audio or staging storage is temporarily unavailable",
+    nextAction: storage ? "retry" : "check_input",
+    retryable: true,
+    stage: "preflight",
+  });
+}
+
+function normalizeAnalyzerFailure(error: unknown, signal: AbortSignal) {
+  if (
+    error instanceof CpuWorkCleanupFailure ||
+    (error instanceof SidecarSessionError && error.code === "cleanup_failure")
+  )
+    return new CpuWorkCleanupFailure();
   if (error instanceof AnalysisRunError) return error;
   if (signal.aborted && signal.reason instanceof AnalysisRunError) return signal.reason;
   if (error instanceof SidecarSessionError) {

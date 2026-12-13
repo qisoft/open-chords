@@ -32,6 +32,21 @@ type SongOptions = Parameters<typeof recognizeChords>[0] & {
 const projectKey = (videoId: string) =>
   "project_youtube_" + createHash("sha256").update(videoId).digest("hex").slice(0, 32);
 
+async function matchingProjectKey(library: ProjectLibrary, videoId: string, fingerprint: string) {
+  const original = projectKey(videoId);
+  if (await library.getSnapshot(original)) {
+    const { records } = await library.readProject(original);
+    try {
+      if (youTubeRecordingRange(records, videoId).canonicalAudioFingerprint === fingerprint)
+        return original;
+    } catch (error) {
+      // An unrelated imported project can occupy the default ID.
+      if (!(error instanceof LocalMediaCapabilityUnavailableError)) throw error;
+    }
+  }
+  return projectKey(videoId + ":" + fingerprint);
+}
+
 async function acquire(
   { acquisition, signal }: SongOptions,
   url: string,
@@ -127,7 +142,11 @@ export async function openYouTubeSong(
           videoId,
         );
         if (previous.canonicalAudioFingerprint !== acquired.canonicalAudioFingerprint) {
-          projectId = projectKey(videoId + ":" + acquired.canonicalAudioFingerprint);
+          projectId = await matchingProjectKey(
+            library,
+            videoId,
+            acquired.canonicalAudioFingerprint,
+          );
           snapshot = await library.getSnapshot(projectId);
           if (!snapshot && options.confirmChangedAudio !== acquired.canonicalAudioFingerprint) {
             return {

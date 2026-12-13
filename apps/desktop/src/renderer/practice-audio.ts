@@ -14,8 +14,15 @@ export function usePracticeAudio(
   revision: string,
   source: RefObject<HTMLAudioElement | null>,
   clock: PlaybackClock | null,
+  volume: number,
 ) {
   const context = useRef<AudioContext | null>(null);
+  const output = useRef<GainNode | null>(null);
+  const level = useRef(volume);
+  useEffect(() => {
+    level.current = volume;
+    if (output.current) output.current.gain.value = volume;
+  }, [volume]);
   const nodes = useRef(new Set<OscillatorNode>());
   const metronomeNodes = useRef(new Set<OscillatorNode>());
   const cancelPending = useRef<(() => void) | null>(null);
@@ -51,13 +58,21 @@ export function usePracticeAudio(
     setCounting(false);
     setStatus("");
   };
+  // All transport controls publish seeks through the same clock, including karaoke.
+  // Position the loop before taking the generation token for a new count-in.
+  useEffect(() => clock?.subscribeSeek(cancel), [clock]);
   const click = (audioContext: AudioContext, at: number, accent: boolean, countIn = false) => {
     const node = audioContext.createOscillator();
     const gain = audioContext.createGain();
     node.frequency.value = accent ? 1200 : 800;
     gain.gain.setValueAtTime(0.12, at);
     gain.gain.exponentialRampToValueAtTime(0.001, at + 0.035);
-    node.connect(gain).connect(audioContext.destination);
+    if (!output.current) {
+      output.current = audioContext.createGain();
+      output.current.gain.value = level.current;
+      output.current.connect(audioContext.destination);
+    }
+    node.connect(gain).connect(output.current);
     nodes.current.add(node);
     if (!countIn) metronomeNodes.current.add(node);
     node.onended = () => {
@@ -87,7 +102,10 @@ export function usePracticeAudio(
   useEffect(
     () => () => {
       cancel();
+      output.current?.disconnect();
+      output.current = null;
       void context.current?.close();
+      context.current = null;
     },
     [],
   );
@@ -162,7 +180,6 @@ export function usePracticeAudio(
       return;
     }
     cancel();
-    const token = generation.current;
     const settings = getPracticeState(project);
     if (settings.loop?.status === "needs_review") {
       setStatus("Loop needs review. Set it again or clear it before playback.");
@@ -171,6 +188,7 @@ export function usePracticeAudio(
     const loop = resolvePracticeLoop(project);
     if (loop !== null) clock.seek(loop.startSample);
     else if (clock.getSnapshot().positionSamples >= project.durationSamples) clock.seek(0);
+    const token = generation.current;
     const start = clock.getSnapshot().positionSamples;
     const plan = practiceCountIn(project, start);
     if (settings.countInBars > 0 && plan === null) {

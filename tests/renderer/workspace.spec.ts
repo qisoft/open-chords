@@ -1170,6 +1170,11 @@ test("practice Play starts at the loop boundary and count-in is cancellable by k
     await expect(page.getByLabel("Playback speed")).toHaveValue("1");
     await page.keyboard.press("k");
     await expect(karaoke).toHaveAttribute("aria-pressed", "false");
+    const viewport = page.getByRole("region", { name: "Lyrics viewport" });
+    await viewport.press("ArrowDown");
+    await viewport.press("Space");
+    await expect(page.getByRole("slider", { name: "Volume" })).toHaveValue("95");
+    await expect(page.getByRole("button", { name: "Play", exact: true })).toBeVisible();
     await page.getByRole("button", { name: "Edit & practice" }).click();
     const songUrl = page.getByLabel("YouTube video URL");
     await songUrl.focus();
@@ -1189,6 +1194,17 @@ test("practice Play starts at the loop boundary and count-in is cancellable by k
     await expect(page.getByRole("checkbox", { name: "Metronome", exact: true })).toBeChecked();
     await page.evaluate(() => {
       const stops: number[] = [];
+      // oxlint-disable-next-line typescript/unbound-method -- Observe the real output gain without replacing the audio graph.
+      const connect = GainNode.prototype.connect;
+      const outputs: GainNode[] = [];
+      Object.defineProperty(window, "practiceOutputs", { value: outputs });
+      Object.defineProperty(GainNode.prototype, "connect", {
+        configurable: true,
+        value: function (this: GainNode, ...args: unknown[]) {
+          if (args[0] instanceof AudioDestinationNode) outputs.push(this);
+          return Reflect.apply(connect, this, args);
+        },
+      });
       Object.defineProperty(window, "practiceAudioStops", { value: stops, configurable: true });
       // oxlint-disable-next-line typescript/unbound-method -- The native prototype method is deliberately rebound with call(this) below.
       const create = AudioContext.prototype.createOscillator;
@@ -1213,6 +1229,15 @@ test("practice Play starts at the loop boundary and count-in is cancellable by k
       return Object.getOwnPropertyDescriptor(window, "practiceAudioStops")?.value;
     });
     expect(scheduledStops).toEqual([1, 1, 1]);
+    const outputLevel = () =>
+      page.evaluate(() => {
+        const outputs: GainNode[] = Object.getOwnPropertyDescriptor(
+          window,
+          "practiceOutputs",
+        )?.value;
+        return outputs.map((node) => Math.round(node.gain.value * 100));
+      });
+    expect(await outputLevel()).toEqual([95]);
     await page.locator("main.workspace").focus();
     await page.locator("main.workspace").press("Space");
     await expect(page.getByRole("button", { name: "Play", exact: true })).toBeVisible();
@@ -1231,6 +1256,16 @@ test("practice Play starts at the loop boundary and count-in is cancellable by k
       timeout: 10000,
     });
     await page.getByRole("button", { name: "Pause", exact: true }).click();
+    await page.getByRole("button", { name: "Song player", exact: true }).click();
+    await page.getByRole("button", { name: "Mute", exact: true }).click();
+    await expect.poll(outputLevel).toEqual([0]);
+    await page.getByRole("button", { name: "Play", exact: true }).click();
+    await expect(page.getByRole("button", { name: "Cancel count-in" })).toBeVisible();
+    await page.getByLabel("Song position").fill("1");
+    await expect(page.getByRole("button", { name: "Play", exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "Unmute", exact: true }).click();
+    await expect.poll(outputLevel).toEqual([95]);
+    await page.getByRole("button", { name: "Edit & practice" }).click();
     await page.getByRole("combobox", { name: "Count-in" }).selectOption("0");
     await expect(page.getByRole("combobox", { name: "Count-in" })).toHaveValue("0");
     const position = page.getByRole("slider", { name: "Project position", exact: true });

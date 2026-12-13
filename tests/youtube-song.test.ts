@@ -130,8 +130,8 @@ async function fixture() {
     service,
     start,
     controller,
-    changeAudio: () => {
-      bytes = monoPcmWav([1, 2, 3, 4]);
+    changeAudio: (next = monoPcmWav([1, 2, 3, 4])) => {
+      bytes = next;
     },
     close: async () => {
       await media.dispose();
@@ -357,4 +357,51 @@ it("rejects incomplete or cancelled reads before handing off a short recording",
       controller.signal,
     ),
   ).rejects.toMatchObject({ name: "AbortError" });
+});
+
+it("reconnects the original project when restoring a variant after the video reverted", async () => {
+  const { options, createMedia, changeAudio, close } = await fixture();
+  const nextMedia = createMedia();
+  const reopened = createMedia();
+  try {
+    const original = await openYouTubeSong(options, url);
+    const before = await options.library.readProject(original.projectId!);
+    changeAudio();
+    const response = await openYouTubeSong({ ...options, media: nextMedia }, url);
+    const variant = await openYouTubeSong(
+      { ...options, media: nextMedia, confirmChangedAudio: response.changedAudio },
+      url,
+    );
+    expect(variant.projectId).toBeTruthy();
+    changeAudio(wav);
+    const restored = await openYouTubeSong(
+      { ...options, media: reopened, restoreProjectId: variant.projectId! },
+      url,
+    );
+    expect(restored).toEqual({ projectId: original.projectId });
+    expect(options.library.listProjects()).toHaveLength(2);
+    expect((await options.library.readProject(original.projectId!)).projectRevisionId).toBe(
+      before.projectRevisionId,
+    );
+    expect(
+      (
+        await reopened.openPlayback({
+          projectId: original.projectId!,
+          generationId: "generation_fixture",
+        })
+      ).kind,
+    ).toBe("ready");
+    expect(
+      (
+        await reopened.openPlayback({
+          projectId: variant.projectId!,
+          generationId: "generation_fixture",
+        })
+      ).kind,
+    ).toBe("unavailable");
+  } finally {
+    await nextMedia.dispose();
+    await reopened.dispose();
+    await close();
+  }
 });

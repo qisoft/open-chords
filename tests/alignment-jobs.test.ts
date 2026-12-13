@@ -4,7 +4,7 @@ import { mkdtemp, rm, readFile, writeFile, rename } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { addLyricsDocument, parseProjectContract } from "@open-chords/domain";
+import { addLyricsDocument, canonicalSerialize, parseProjectContract } from "@open-chords/domain";
 import { afterEach, expect, it } from "vitest";
 
 import {
@@ -1025,3 +1025,71 @@ it("requeues a matching recipe after rollback removes its published alignment", 
     after.project.lyricsAlignments,
   );
 });
+
+it("evicts old terminal line windows by byte size and still persists a new publication", async () => {
+  const context = await runnableJob();
+  const { options, job, request, library, output } = context;
+  const path = join(options.stateRoot, "alignment-jobs/state.json");
+  const limit = 4 * 1024 * 1024;
+  const anchors = Array.from({ length: 500 }, (_, i) => ({
+    id: "anchor_line_" + i,
+    lyricsDocumentId: request.lyricsDocumentId,
+    analysisRevisionId: request.analysisRevisionId,
+    startSample: i,
+    endSample: i + 1,
+    firstTokenId: "token_" + i,
+    lastTokenId: "token_" + i,
+  }));
+  function historical(i: number, count: number) {
+    const recipe = { ...job.recipe, anchors: anchors.slice(0, count), projectId: "project_" + i };
+    return {
+      ...job,
+      id: "alignment_job_" + i,
+      key: "sha256:" + createHash("sha256").update(canonicalSerialize(recipe)).digest("hex"),
+      recipe,
+      state: "blocked",
+      blockedReasons: ["missing_pack"],
+    };
+  }
+  const history = [];
+  let size = 3;
+  for (let i = 0; i < 100; i++) {
+    const current = historical(i, 500);
+    const added = Buffer.byteLength(canonicalSerialize([current])) - 3;
+    if (size + added > limit) break;
+    size += added;
+    history.push(current);
+  }
+  let low = 0;
+  let high = 500;
+  while (low < high) {
+    const count = Math.ceil((low + high) / 2);
+    if (
+      size + Buffer.byteLength(canonicalSerialize([historical(history.length, count)])) - 3 <=
+      limit
+    )
+      low = count;
+    else high = count - 1;
+  }
+  if (low > 0) history.push(historical(history.length, low));
+  const before = canonicalSerialize(history);
+  expect(Buffer.byteLength(before)).toBeLessThanOrEqual(limit);
+  expect(
+    Buffer.byteLength(before) + Buffer.byteLength(canonicalSerialize(job)) + 512,
+  ).toBeGreaterThan(limit);
+  await writeFile(path, before);
+  const reopened = await openAlignmentJobs(options);
+  const next = await reopened.request(request);
+  expect(next.state).toBe("queued");
+  expect(await reopened.get(history[0]!.id)).toBeNull();
+  const result = await reopened.run(next.id, { library, worker: async () => output });
+  expect(result.state).toBe("succeeded");
+  expect((await readFile(path)).length).toBeLessThanOrEqual(limit);
+  expect((await (await openAlignmentJobs(options)).get(next.id))?.alignmentId).toBe(
+    result.alignmentId,
+  );
+  expect(
+    (await library.getSnapshot(request.project.id))?.project.lyricsAlignments.at(-1)?.provenance
+      ?.recipeHash,
+  ).toBe(next.key);
+}, 30000);

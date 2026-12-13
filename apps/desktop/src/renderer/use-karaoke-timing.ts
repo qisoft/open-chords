@@ -51,17 +51,18 @@ export function withCorrectedWords(
   });
   // A fallback to supplied timing can invalidate the preceding correction too.
   // Revisit that boundary until every surviving correction fits its neighbors.
-  for (let i = 1; i < lines.length;) {
-    const left = lines[i - 1]!,
-      right = lines[i]!;
+  const timed = lines.flatMap((line, index) =>
+    line.startSample !== null && line.endSample !== null ? [index] : [],
+  );
+  for (let i = 1; i < timed.length;) {
+    const left = timed[i - 1]!,
+      right = timed[i]!;
     if (
-      left.endSample !== null &&
-      right.startSample !== null &&
-      left.endSample > right.startSample &&
-      (left !== content.lines[i - 1] || right !== content.lines[i])
+      lines[left]!.endSample! > lines[right]!.startSample! &&
+      (lines[left] !== content.lines[left] || lines[right] !== content.lines[right])
     ) {
-      lines[i - 1] = content.lines[i - 1]!;
-      lines[i] = content.lines[i]!;
+      lines[left] = content.lines[left]!;
+      lines[right] = content.lines[right]!;
       i = Math.max(1, i - 1);
     } else i++;
   }
