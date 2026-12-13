@@ -1,5 +1,14 @@
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, symlink, readFile, rm, writeFile, rename } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  symlink,
+  readFile,
+  readdir,
+  rm,
+  writeFile,
+  rename,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 
@@ -8,14 +17,25 @@ import { afterEach, expect, it, vi } from "vitest";
 import { FusionStore } from "../apps/desktop/src/main/fusion-store.ts";
 import { openNetworkMode } from "../apps/desktop/src/main/network-mode.ts";
 const afterMarkerWrite = vi.hoisted(() => vi.fn<(path: string) => Promise<void>>());
+const removeRetired = vi.hoisted(() => vi.fn<() => void>());
 vi.mock("node:fs/promises", async (importOriginal) => {
   const fs = await importOriginal<typeof import("node:fs/promises")>();
   return {
     ...fs,
-    async writeFile(...args: Parameters<typeof fs.writeFile>) {
-      await fs.writeFile(...args);
-      if (typeof args[0] === "string" && args[0].includes(".installed-"))
-        await afterMarkerWrite(args[0]);
+    async rm(...args: Parameters<typeof fs.rm>) {
+      if (typeof args[0] === "string" && basename(args[0]).startsWith(".retired-")) removeRetired();
+      await fs.rm(...args);
+    },
+  };
+});
+vi.mock("../apps/desktop/src/main/bounded-file.ts", async (importOriginal) => {
+  const { readBoundedFile } =
+    await importOriginal<typeof import("../apps/desktop/src/main/bounded-file.ts")>();
+  return {
+    async readBoundedFile(path: string, limit: number) {
+      const result = await readBoundedFile(path, limit);
+      if (basename(path).startsWith(".installed-")) await afterMarkerWrite(path);
+      return result;
     },
   };
 });
@@ -24,11 +44,12 @@ const digest = (bytes: string | Buffer) => createHash("sha256").update(bytes).di
 const roots: string[] = [];
 afterEach(async () => {
   afterMarkerWrite.mockReset();
+  removeRetired.mockReset();
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
   for (const path of roots.splice(0)) await rm(path, { recursive: true, force: true });
 });
-async function fixture(asset = "sample") {
+async function fixture(asset = "sample", secondAsset = false) {
   const root = await mkdtemp(join(tmpdir(), "test fusion "));
   roots.push(root);
   const network = await openNetworkMode(root);
@@ -56,6 +77,7 @@ async function fixture(asset = "sample") {
   const files = [
     { name: asset, bytes: 6, sha: digest("abcdef"), url: "https://example.org/sample" },
   ];
+  if (secondAsset) files.push({ ...files[0]!, name: "second" });
   const open = async () => (await FusionStore.open(root, network, resources, build, files))!;
   return { store: await open(), open, network, build, runtime, interpreter, root };
 }
@@ -361,4 +383,119 @@ it("leaves legacy staging files inert and publishes only manifest assets to jobs
   await expect(readFile(join(job, "models", "py", "private"))).rejects.toMatchObject({
     code: "ENOENT",
   });
+});
+
+it.each([true, false])(
+  "retains a later staged asset replaced during the first request (existing %s)",
+  async (existing) => {
+    const { store, root } = await fixture("first", true);
+    const target = join(store.stage, "second");
+    await mkdir(store.stage);
+    if (existing) await writeFile(target, "abc");
+    vi.stubGlobal("fetch", async () => {
+      if (existing) await rename(target, join(root, "saved"));
+      await writeFile(target, "private");
+      return new Response("abcdef");
+    });
+    await store.action("install");
+    await store.idle();
+    expect(store.info.state).toBe("failed");
+    expect(await readFile(target, "utf8")).toBe("private");
+  },
+);
+
+it.each(["active", "previous"] as const)("refuses to retire a replaced %s file", async (slot) => {
+  const { store, root } = await fixture();
+  await mkdir(store[slot]);
+  const target = join(store[slot], "sample");
+  await writeFile(target, "abcdef");
+  vi.stubGlobal("fetch", async () => new Response("abcdef"));
+  afterMarkerWrite.mockImplementationOnce(async () => {
+    await rename(target, join(root, "original"));
+    await writeFile(target, "secret");
+  });
+  await store.action("install");
+  await store.idle();
+  expect(store.info.state).toBe("failed");
+  expect(await readFile(target, "utf8")).toBe("secret");
+});
+
+it("keeps the original staging identity while cancellation waits for the download", async () => {
+  const { store, root } = await fixture();
+  let started!: () => void;
+  const waiting = new Promise<void>((resolve) => {
+    started = resolve;
+  });
+  let fail!: (error: Error) => void;
+  vi.stubGlobal(
+    "fetch",
+    () =>
+      new Promise((_resolve, reject) => {
+        fail = reject;
+        started();
+      }),
+  );
+  await store.action("install");
+  await waiting;
+  const cancel = store.action("cancel");
+  await rename(store.stage, join(root, "original"));
+  await mkdir(store.stage);
+  await writeFile(join(store.stage, "unrelated"), "private");
+  fail(Error("aborted"));
+  await cancel;
+  await store.idle();
+  expect(store.info.state).toBe("failed");
+  expect(await readFile(join(store.stage, "unrelated"), "utf8")).toBe("private");
+});
+
+it("keeps the working pack if the temporary marker is replaced", async () => {
+  const { store, root } = await fixture();
+  vi.stubGlobal("fetch", async () => new Response("abcdef"));
+  await store.action("install");
+  await store.idle();
+  await writeFile(join(store.active, "original"), "working");
+  afterMarkerWrite.mockImplementationOnce(async (marker) => {
+    await rename(marker, join(root, "saved"));
+    await writeFile(marker, "invalid");
+  });
+  await store.action("install");
+  await store.idle();
+  expect(store.info.state).toBe("failed");
+  expect(await readFile(join(store.active, "original"), "utf8")).toBe("working");
+});
+
+it("recovers a failed retirement on restart without deleting unrecognized directories", async () => {
+  const { store, open } = await fixture();
+  await mkdir(store.stage);
+  await mkdir(join(store.root, ".retired-other"));
+  removeRetired.mockImplementationOnce(() => {
+    throw Error("busy");
+  });
+  await store.action("remove");
+  await store.idle();
+  expect(store.info.state).toBe("failed");
+  expect((await readdir(store.root)).length).toBe(2);
+  await store.close();
+  const next = await open();
+  expect(await readdir(next.root)).toEqual([".retired-other"]);
+  await next.close();
+});
+
+it("marks an unsafe directory for repair without invalidating another tree's marker", async () => {
+  const { store, root, runtime } = await fixture("folder/sample");
+  vi.stubGlobal("fetch", async () => new Response("abcdef"));
+  await store.action("install");
+  await store.idle();
+  const lease = store.acquire()!;
+  const folder = join(store.active, "folder");
+  const outside = join(root, "other");
+  await rename(folder, outside);
+  await symlink(outside, folder, process.platform === "win32" ? "junction" : "dir");
+  await expect(
+    lease.stageInputs(runtime, join(root, "job"), new AbortController().signal),
+  ).rejects.toThrow("Fusion");
+  lease.release();
+  expect(store.info.state).toBe("update");
+  expect(store.acquire()).toBeUndefined();
+  expect(await readFile(join(store.active, "installed"), "utf8")).toBe(store.revision);
 });
