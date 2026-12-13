@@ -184,6 +184,7 @@ export function SongPlayer({
   shift,
   volume,
   setVolume,
+  mute,
   wordTools,
   navigate,
   edit,
@@ -212,6 +213,7 @@ export function SongPlayer({
   shift: (value: number) => void;
   volume: number;
   setVolume: (value: number) => void;
+  mute: () => void;
   wordTools: ReactNode;
   navigate: (direction: -1 | 1) => void;
   edit: () => void;
@@ -219,15 +221,10 @@ export function SongPlayer({
   message: string;
   onLibrary: () => void;
 }) {
-  const lastVolume = useRef(1);
   const [karaoke, setKaraoke] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const toggleShapes = () => setExpanded((x) => !x);
   const toggleKaraoke = () => setKaraoke((x) => !x);
-  const mute = () => {
-    if (volume) lastVolume.current = volume;
-    setVolume(volume ? 0 : lastVolume.current);
-  };
   const [adding, setAdding] = useState(false);
   const [preview, setPreview] = useState<{ url: string; attacks: Attack[] }>();
   const [useEstimates, setUseEstimates] = useState(true);

@@ -208,7 +208,24 @@ export class OfflineMediaCache {
 
   async read(id: string): Promise<Buffer | null> {
     const entry = await this.#record(EntryIdSchema.parse(id));
-    if (entry === null) return null;
+    return entry === null ? null : this.#readBytes(entry);
+  }
+
+  async readRange(range: OfflineMediaRange) {
+    const entry = await this.#record(offlineMediaEntryId(range));
+    if (
+      !entry ||
+      canonicalSerialize(entry.range) !== canonicalSerialize(range) ||
+      entry.byteSize !== (range.endSourceSample - range.startSourceSample) * 2 ||
+      (entry.verification === "snapshot_fingerprint" &&
+        (range.startSourceSample !== 0 || entry.sha256 !== range.canonicalAudioFingerprint))
+    )
+      return null;
+    const bytes = await this.#readBytes(entry);
+    return bytes ? { bytes, verification: entry.verification } : null;
+  }
+
+  async #readBytes(entry: OfflineMediaCacheEntry) {
     try {
       const bytes = await readBoundedFile(join(this.#root, `${entry.id}.pcm`), entry.byteSize);
       return bytes.length === entry.byteSize && digest(bytes) === entry.sha256 ? bytes : null;
@@ -228,7 +245,7 @@ export class OfflineMediaCache {
 
   async #verified(id: string): Promise<OfflineMediaCacheEntry | null> {
     const entry = await this.#record(id);
-    return entry !== null && (await this.read(id)) !== null ? entry : null;
+    return entry !== null && (await this.#readBytes(entry)) !== null ? entry : null;
   }
 
   async #record(id: string): Promise<OfflineMediaCacheEntry | null> {

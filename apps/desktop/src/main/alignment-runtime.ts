@@ -61,7 +61,12 @@ const manifestSchema = z.strictObject({
     .min(1)
     .max(10000),
 });
-export async function inspectAlignmentRuntime(root: string, expectedManifestHash?: string) {
+export async function inspectAlignmentRuntime(
+  root: string,
+  expectedManifestHash?: string,
+  signal?: AbortSignal,
+) {
+  signal?.throwIfAborted();
   try {
     if (!(await lstat(root)).isDirectory()) return unavailable();
     const manifestPath = join(root, "runtime-info.json");
@@ -87,6 +92,7 @@ export async function inspectAlignmentRuntime(root: string, expectedManifestHash
     if (manifest.files.reduce((sum, file) => sum + file.bytes, 0) !== manifest.info.installedBytes)
       return unavailable();
     for (const file of manifest.files) {
+      signal?.throwIfAborted();
       let path = root;
       const parts = file.path.split("/");
       for (const part of parts.slice(0, -1)) {
@@ -97,11 +103,12 @@ export async function inspectAlignmentRuntime(root: string, expectedManifestHash
       const details = await lstat(path);
       if (!details.isFile() || details.size !== file.bytes) return unavailable();
       const hash = createHash("sha256");
-      for await (const chunk of createReadStream(path)) hash.update(chunk);
+      for await (const chunk of createReadStream(path, { signal })) hash.update(chunk);
       if (hash.digest("hex") !== file.sha256) return unavailable();
     }
     return manifest.info;
   } catch {
+    signal?.throwIfAborted();
     return unavailable();
   }
 }

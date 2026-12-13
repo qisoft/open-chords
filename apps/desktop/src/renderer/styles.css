@@ -1653,7 +1653,7 @@ summary {
   .chord-grid {
     grid-template-columns: repeat(4, minmax(0, 1fr));
   }
-  .song-player footer button:not(.play-button) {
+  .song-player footer button.step-chord {
     display: none;
   }
   .song-heading {

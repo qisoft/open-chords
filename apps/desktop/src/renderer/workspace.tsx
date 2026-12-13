@@ -102,12 +102,18 @@ export function ProjectWorkspace({
   const practice = useMemo(() => getPracticeState(snapshot.project), [snapshot.project]);
   const loop = useMemo(() => resolvePracticeLoop(snapshot.project), [snapshot.project]);
   const loopRegionId = practice.loop?.firstBarId ?? null;
-  const setDraftOpen = useCallback(
-    (value: boolean) => {
-      draftOpen.current = value;
+  const dirtyEditors = useRef(new Set<string>());
+  const trackDraft = useCallback(
+    (area: string, dirty: boolean) => {
+      if (dirty) dirtyEditors.current.add(area);
+      else dirtyEditors.current.delete(area);
+      draftOpen.current = dirtyEditors.current.size > 0;
     },
     [draftOpen],
   );
+  const setDraftOpen = useCallback((dirty: boolean) => trackDraft("chords", dirty), [trackDraft]);
+  const setLyricsDirty = useCallback((dirty: boolean) => trackDraft("lyrics", dirty), [trackDraft]);
+  const setTimingDirty = useCallback((dirty: boolean) => trackDraft("timing", dirty), [trackDraft]);
   const [timingOpen, setTimingOpen] = useState(false);
   const [leaving, setLeaving] = useState<"library" | "player" | null>(null);
   const leaveEditor = (target: "library" | "player") => {
@@ -148,7 +154,12 @@ export function ProjectWorkspace({
     }
   };
   const audioRef = useRef<HTMLAudioElement>(null);
-  const [volume, setVolume] = useState(1);
+  const [volume, updateVolume] = useState(1);
+  const lastVolume = useRef(1);
+  const setVolume = (value: number) => {
+    if (value > 0) lastVolume.current = value;
+    updateVolume(value);
+  };
   useEffect(() => {
     if (audioRef.current) audioRef.current.volume = volume;
   }, [volume]);
@@ -295,6 +306,10 @@ export function ProjectWorkspace({
 
   const selectedRegion = timeline.regions.find(({ id }) => id === regionState.selectedRegionId);
   const readyPlayback = playback?.type === "media.playback_ready" ? playback : null;
+  const archiveNotice =
+    readyPlayback?.offlineVerification === "archive_attested"
+      ? "Playing archived audio. Original recording not verified."
+      : "";
 
   const selectRegion = (region: WorkspaceTimelineRegion) => {
     practiceAudio.cancel();
@@ -423,6 +438,7 @@ export function ProjectWorkspace({
           }
           volume={volume}
           setVolume={setVolume}
+          mute={() => setVolume(volume ? 0 : lastVolume.current)}
           wordTools={
             content.lines.length > 0 && (
               <WordSync
@@ -454,7 +470,7 @@ export function ProjectWorkspace({
             playbackError ??
             (practiceMessage && practiceMessage !== "Practice saved"
               ? practiceMessage
-              : practiceAudio.status)
+              : practiceAudio.status || archiveNotice)
           }
         />
       ) : (
@@ -465,9 +481,9 @@ export function ProjectWorkspace({
                 if (node && !node.open) node.showModal();
               }}
               onCancel={() => setLeaving(null)}
-              aria-label="Discard chord draft?"
+              aria-label="Discard unsaved edits?"
             >
-              <h2>Discard chord draft?</h2>
+              <h2>Discard unsaved edits?</h2>
               <p>Leaving the editor will discard your unsaved changes.</p>
               <button onClick={() => setLeaving(null)}>Keep editing</button>
               <button onClick={() => leaveEditor(leaving)}>Discard changes</button>
@@ -719,7 +735,7 @@ export function ProjectWorkspace({
                 (playbackError ??
                   (readyPlayback === null
                     ? "Preparing verified Source…"
-                    : "Verified local playback"))}
+                    : archiveNotice || "Verified local playback"))}
             </span>
           </footer>
 
@@ -743,7 +759,7 @@ export function ProjectWorkspace({
           <div className="studio-body" data-panel={songTitle ? panel : "All"}>
             <ChordEditor
               onDraftChange={setDraftOpen}
-              clock={songTitle ? clock : undefined}
+              clock={songTitle || timeline.chords.length >= 32 ? clock : undefined}
               api={api}
               snapshot={snapshot}
             />
@@ -755,12 +771,14 @@ export function ProjectWorkspace({
             />
             <div className="lyrics-controls">
               <LyricsSelection
+                onDirty={setLyricsDirty}
                 studio={!!songTitle}
                 key={snapshot.project.id}
                 api={api}
                 snapshot={snapshot}
               />
               <LyricsTiming
+                onDirty={setTimingDirty}
                 visible={!songTitle || panel === "Timing"}
                 studio={!!songTitle}
                 cue={lineCue}

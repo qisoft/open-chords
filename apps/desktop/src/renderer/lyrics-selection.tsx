@@ -5,15 +5,17 @@ import type {
 } from "@open-chords/contracts";
 import { LyricsInputSchema, type LyricsInput } from "@open-chords/domain";
 import { Captions, Check, ExternalLink, Search } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { songSearchTerms } from "./song-lyrics.tsx";
 
 export function LyricsSelection({
+  onDirty,
   api,
   snapshot,
   studio = false,
 }: {
+  onDirty: (dirty: boolean) => void;
   studio?: boolean;
   api: OpenChordsDesktopApi;
   snapshot: ProjectSnapshotResponse;
@@ -25,6 +27,11 @@ export function LyricsSelection({
   const [text, setText] = useState("");
   const [language, setLanguage] = useState("und");
   const [format, setFormat] = useState<LyricsInput["format"]>("text");
+  const [dirty, setDirty] = useState(false);
+  useLayoutEffect(() => {
+    onDirty(dirty);
+    return () => onDirty(false);
+  }, [dirty, onDirty]);
   const [pending, setPending] = useState(false);
   const [status, setStatus] = useState("");
   const [offline, setOffline] = useState<boolean | null>(null);
@@ -74,6 +81,7 @@ export function LyricsSelection({
             : "No lyrics found. You can paste your own text.",
         );
       } else if (result.projectRevisionId) {
+        setDirty(false);
         setStatus("Lyrics saved");
         setOpen(false);
         setText("");
@@ -97,6 +105,7 @@ export function LyricsSelection({
       });
       setStatus(result.type === "desktop.error" ? result.message : "Lyrics saved");
       if (result.type !== "desktop.error") {
+        setDirty(false);
         setText("");
         setOpen(false);
       }
@@ -118,6 +127,7 @@ export function LyricsSelection({
           setPending(false);
           void api.lyrics.perform({ type: "cancel" }).catch(() => {});
           setOpen(!open);
+          if (dirty) return;
           setText(selected?.text ?? "");
           setLanguage(selected?.language ?? "und");
           setFormat("text");
@@ -151,7 +161,10 @@ export function LyricsSelection({
               maxLength={64000}
               value={text}
               onFocus={(event) => event.currentTarget.scrollIntoView({ block: "nearest" })}
-              onChange={(event) => setText(event.target.value)}
+              onChange={(event) => {
+                setDirty(true);
+                setText(event.target.value);
+              }}
             />
           </label>
           <label>
@@ -160,16 +173,20 @@ export function LyricsSelection({
               maxLength={35}
               placeholder="Unspecified"
               value={language === "und" ? "" : language}
-              onChange={(event) => setLanguage(event.target.value || "und")}
+              onChange={(event) => {
+                setDirty(true);
+                setLanguage(event.target.value || "und");
+              }}
             />
           </label>
           <label>
             Lyrics format
             <select
               value={format}
-              onChange={(event) =>
-                setFormat(LyricsInputSchema.shape.format.parse(event.target.value))
-              }
+              onChange={(event) => {
+                setDirty(true);
+                setFormat(LyricsInputSchema.shape.format.parse(event.target.value));
+              }}
             >
               <option value="text">Plain text</option>
               <option value="lrc">LRC</option>

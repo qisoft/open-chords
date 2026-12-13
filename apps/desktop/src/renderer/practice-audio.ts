@@ -114,6 +114,17 @@ export function usePracticeAudio(
     const settings = getPracticeState(project);
     if (!settings.metronome || project.activeView === null || clock === null) return undefined;
     const effectSource = source.current;
+    let live = true;
+    if (effectSource && !effectSource.paused) {
+      const failed = () => {
+        if (live) setStatus("Could not start the metronome. Pause and play to retry.");
+      };
+      try {
+        void getContext().resume().catch(failed);
+      } catch {
+        failed();
+      }
+    }
     const loop = resolvePracticeLoop(project);
     const beats = materializeEffectiveTimeline(project)
       .bars.flatMap((bar) => bar.beats)
@@ -160,6 +171,7 @@ export function usePracticeAudio(
     effectSource?.addEventListener("pause", reset);
     const timer = setInterval(schedule, 25);
     return () => {
+      live = false;
       clearInterval(timer);
       effectSource?.removeEventListener("seeking", reset);
       effectSource?.removeEventListener("pause", reset);

@@ -249,3 +249,42 @@ it("reissues usable subtitle candidates after the selected track fails to downlo
   expect(refreshed[1]!.id).not.toBe(previous[1]!.id);
   await expect(select(refreshed[1]!.id)).resolves.toMatchObject({ input: { language: "es" } });
 });
+
+it("keeps every line when inline YouTube timestamps alone would exceed the lyrics input limit", async () => {
+  const events = Array.from({ length: 300 }, (_, line) => ({
+    tStartMs: line * 1000,
+    dDurationMs: 1000,
+    segs: Array.from({ length: 10 }, (_word, i) => ({ utf8: "again ", tOffsetMs: i * 100 })),
+  }));
+  const discovery = await openLyricsDiscovery({
+    stateRoot: await root(),
+    fetch: async (url) => {
+      const endpoint = new URL(url instanceof Request ? url.url : url);
+      if (endpoint.pathname === "/watch") {
+        const captionTracks = [
+          {
+            languageCode: "en",
+            name: { simpleText: "English" },
+            baseUrl: "https://www.youtube.com/api/timedtext?v=abcdefghijk",
+          },
+        ];
+        return new Response(
+          `ytInitialPlayerResponse = ${JSON.stringify({ captions: { playerCaptionsTracklistRenderer: { captionTracks } } })};`,
+        );
+      }
+      return Response.json({ events });
+    },
+  });
+  const [candidate] = await discovery.search(
+    { provider: "youtube", query: "abcdefghijk" },
+    "generation_one",
+    "project_one",
+  );
+  const { input } = await discovery.select(candidate!.id, "generation_one", "project_one");
+  expect(input.format).toBe("srt");
+  expect(input.text.length).toBeLessThanOrEqual(64000);
+  expect(input.text.split("\n\n")).toHaveLength(300);
+  expect(input.text).toContain("00:04:59.000 --> 00:05:00.000");
+  expect(input.text.match(/again/g)).toHaveLength(3000);
+  expect(input.text).not.toContain("<00:");
+});

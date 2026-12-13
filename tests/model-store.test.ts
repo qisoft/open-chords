@@ -510,3 +510,19 @@ it("refuses a redirected staging directory without deleting foreign files", asyn
   );
   expect(await readFile(join(foreign, "keep.txt"), "utf8")).toBe("keep");
 });
+
+it("stops model verification when a staging request is cancelled", async () => {
+  const store = await openModelStore({
+    stateRoot: await root(),
+    packs: [pack],
+    runtime: pack.runtime,
+    fetch: async () => new Response(bytes),
+  });
+  await store.install(pack.id);
+  const controller = new AbortController();
+  const checking = store.resolve(pack.artifacts[0]!, controller.signal);
+  controller.abort(new Error("staging interrupted"));
+  await expect(checking).rejects.toThrow("staging interrupted");
+  await expect(store.list(controller.signal)).rejects.toThrow("staging interrupted");
+  await expect(store.resolve(pack.artifacts[0]!)).resolves.not.toBeNull();
+});

@@ -1,7 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
-import { createReadStream } from "node:fs";
-import { cp, lstat, mkdir, writeFile, open, opendir, rm } from "node:fs/promises";
-import { join } from "node:path";
+import { createReadStream, createWriteStream } from "node:fs";
+import { lstat, mkdir, writeFile, open, opendir, rm } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { pipeline } from "node:stream/promises";
 
 import { canonicalSerialize } from "@open-chords/domain";
 
@@ -39,16 +40,17 @@ type Options = {
 
 export function createContainedAlignmentWorker(options: Options): AlignmentWorker {
   return async (input) => {
+    const signal = AbortSignal.any([input.signal, AbortSignal.timeout(30 * 60 * 1000)]);
+    signal.throwIfAborted();
     if (input.recipe.runtimeManifestHash !== options.runtimeManifestHash)
       throw new AlignmentExecutionError("integrity");
     if (
-      !(await inspectAlignmentRuntime(options.runtimeRoot, options.runtimeManifestHash)).available
+      !(await inspectAlignmentRuntime(options.runtimeRoot, options.runtimeManifestHash, signal))
+        .available
     )
       throw new AlignmentExecutionError("integrity");
     if (process.platform !== "darwin" && process.platform !== "win32")
       throw new Error("Native Alignment runtime is unsupported");
-    const signal = AbortSignal.any([input.signal, AbortSignal.timeout(30 * 60 * 1000)]);
-    signal.throwIfAborted();
     let containment;
     try {
       containment = verifyContainmentRuntime(
@@ -63,7 +65,8 @@ export function createContainedAlignmentWorker(options: Options): AlignmentWorke
     const source = await options.media.getAnalysisSource(input.recipe.projectId);
     if (source.canonicalAudioFingerprint !== input.recipe.canonicalAudioFingerprint)
       throw new Error("Alignment Source identity changed");
-    const packs = await options.modelStore.list();
+    signal.throwIfAborted();
+    const packs = await options.modelStore.list(signal);
     const pack = packs.find((item) => item.id === input.recipe.packId);
     if (
       !pack?.installed ||
@@ -76,6 +79,7 @@ export function createContainedAlignmentWorker(options: Options): AlignmentWorke
     const dictionary = pack.artifacts.find((item) => item.format === "file");
     if (!acoustic || !dictionary) throw new Error("Alignment pack is incomplete");
     await input.reportStage("staging");
+    signal.throwIfAborted();
     const { prepared, marker, journal } = await prepareAlignmentWorkspace(
       options.stateRoot,
       process.platform,
@@ -86,15 +90,17 @@ export function createContainedAlignmentWorker(options: Options): AlignmentWorke
     let reaped = true;
     try {
       if (
-        !(await inspectAlignmentRuntime(prepared.runtimeRoot, options.runtimeManifestHash))
+        !(await inspectAlignmentRuntime(prepared.runtimeRoot, options.runtimeManifestHash, signal))
           .available
       )
         throw new AlignmentExecutionError("integrity");
       await mkdir(join(prepared.workspace, "temporary"), { recursive: true, mode: 0o700 });
       const dimensions = await options.media.stageAnalysisInput({
+        signal,
         projectId: input.recipe.projectId,
         destinationPath: join(prepared.workspace, "audio.wav"),
       });
+      signal.throwIfAborted();
       if (
         dimensions.durationSamples !== input.recipe.durationSamples ||
         dimensions.sampleRate !== input.recipe.sampleRate
@@ -104,24 +110,30 @@ export function createContainedAlignmentWorker(options: Options): AlignmentWorke
         [acoustic, "acoustic"],
         [dictionary, "dictionary.dict"],
       ] as const) {
-        const sourcePath = await options.modelStore.resolve(artifact);
+        signal.throwIfAborted();
+        const sourcePath = await options.modelStore.resolve(artifact, signal);
         if (!sourcePath) throw new Error("Exact Alignment artifact is unavailable");
-        await cp(sourcePath, join(prepared.workspace, destination), {
-          recursive: true,
-          dereference: false,
-          errorOnExist: true,
-          force: false,
-        });
         const files = artifact.files ?? [
           { path: "", bytes: artifact.bytes, sha256: artifact.sha256 },
         ];
         for (const file of files) {
+          signal.throwIfAborted();
+          const modelFile = join(sourcePath, file.path);
+          const sourceStat = await lstat(modelFile);
+          if (!sourceStat.isFile() || sourceStat.size !== file.bytes)
+            throw new AlignmentExecutionError("integrity");
           const path = join(prepared.workspace, destination, file.path);
+          await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+          await pipeline(
+            createReadStream(modelFile),
+            createWriteStream(path, { flags: "wx", mode: 0o600 }),
+            { signal },
+          );
           const stat = await lstat(path);
           if (
             !stat.isFile() ||
             stat.size !== file.bytes ||
-            (await digestFile(path)) !== file.sha256
+            (await digestFile(path, signal)) !== file.sha256
           )
             throw new AlignmentExecutionError("integrity");
         }
@@ -130,7 +142,7 @@ export function createContainedAlignmentWorker(options: Options): AlignmentWorke
         recipe: input.recipe,
         recipeHash: input.recipeHash,
         document: { ...input.document, language: pack.language },
-        audioHash: await digestFile(join(prepared.workspace, "audio.wav")),
+        audioHash: await digestFile(join(prepared.workspace, "audio.wav"), signal),
       });
       if (Buffer.byteLength(request) > 256 * 1024)
         throw new Error("Alignment input exceeds the protocol bound");
@@ -305,8 +317,8 @@ export async function recoverAlignmentWorkspaces(
   }
 }
 
-async function digestFile(path: string) {
+async function digestFile(path: string, signal: AbortSignal) {
   const digest = createHash("sha256");
-  for await (const chunk of createReadStream(path)) digest.update(chunk);
+  for await (const chunk of createReadStream(path, { signal })) digest.update(chunk);
   return digest.digest("hex");
 }

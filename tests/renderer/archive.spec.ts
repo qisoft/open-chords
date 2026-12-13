@@ -87,7 +87,7 @@ test("the export dialog saves a Portable Project Archive and import creates a se
     ).not.toBeChecked();
     await page.getByRole("button", { name: "Edit chords", exact: true }).click();
     await page.getByRole("button", { name: "Import Project Archive", exact: true }).click();
-    const guard = page.getByRole("dialog", { name: "Discard chord draft?" });
+    const guard = page.getByRole("dialog", { name: "Discard unsaved edits?" });
     await expect(guard).toBeVisible();
     await expect(page.locator(".project-identity")).toHaveText("project_golden");
     await guard.getByRole("button", { name: "Discard changes and open" }).click();

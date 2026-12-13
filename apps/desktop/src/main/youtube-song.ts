@@ -14,6 +14,7 @@ import { ProjectOwnedRecordsSchema } from "./project-library-records.ts";
 import type { ProjectLibrary } from "./project-library.ts";
 import { recognizeChords } from "./song-recognition.ts";
 import type { SongRecording } from "./song-recording.ts";
+import { YouTubeMetadataCapacityError } from "./youtube-source-records.ts";
 import { canonicalYouTubeSource, type YouTubeMetadata } from "./youtube-source.ts";
 
 type SongOptions = Parameters<typeof recognizeChords>[0] & {
@@ -87,7 +88,9 @@ export async function openYouTubeSong(
     };
   if (snapshot) {
     try {
-      available = (await media.connectYouTubeRecording(projectId, videoId, false)) === "ready";
+      available =
+        (await media.connectYouTubeRecording(projectId, videoId, false, undefined, signal)) ===
+        "ready";
     } catch (error) {
       if (!(error instanceof LocalMediaCapabilityUnavailableError)) throw error;
       return {
@@ -166,8 +169,14 @@ export async function openYouTubeSong(
           const metadata = await options.metadata.observe(url, signal).catch(() => undefined);
           signal.throwIfAborted();
           if (metadata) {
-            observation = metadata.observation;
-            await library.observeYouTubeSource(videoId, observation, signal);
+            try {
+              await library.observeYouTubeSource(videoId, metadata.observation, signal);
+              observation = metadata.observation;
+            } catch (error) {
+              signal.throwIfAborted();
+              if (!(error instanceof YouTubeMetadataCapacityError)) throw error;
+              options.trace?.("metadata_catalog_full");
+            }
           }
         }
         const envelope = buildUnanalyzedProjectEnvelope({
@@ -202,7 +211,7 @@ export async function openYouTubeSong(
         await library.createProject({ envelope, records });
       }
       signal.throwIfAborted();
-      await media.connectYouTubeRecording(projectId, videoId, false, recording);
+      await media.connectYouTubeRecording(projectId, videoId, false, recording, signal);
     } finally {
       await captured.recording?.release();
     }
@@ -211,7 +220,7 @@ export async function openYouTubeSong(
   const messages: string[] = [];
   if (options.saveOffline) {
     try {
-      await media.connectYouTubeRecording(projectId, videoId, true);
+      await media.connectYouTubeRecording(projectId, videoId, true, undefined, signal);
     } catch (error) {
       const reason =
         error instanceof LocalMediaReadLimitError

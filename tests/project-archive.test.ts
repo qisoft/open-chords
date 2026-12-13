@@ -371,14 +371,43 @@ describe("Portable Project Archive media", () => {
       sha256: sha256(expected),
     });
     expect(await cache.read(entry!.id)).toEqual(expected);
-    const importedMedia = new LocalMediaService({ library: imported, pickFile: async () => null });
+    const importedMedia = new LocalMediaService({
+      library: imported,
+      pickFile: async () => null,
+      offlineCache: cache,
+    });
     importedMedia.activateGeneration("generation_fixture");
-    expect(
-      await importedMedia.openPlayback({
-        generationId: "generation_fixture",
-        projectId: created.projectId,
-      }),
-    ).toMatchObject({ kind: "unavailable", sourceId: created.sourceId });
+    const request = { generationId: "generation_fixture", projectId: created.projectId };
+    try {
+      const playback = await importedMedia.openPlayback(request);
+      expect(playback).toMatchObject({
+        kind: "ready",
+        offlineVerification: "archive_attested",
+        startSourceSample: 0,
+        endSourceSample: 3,
+      });
+      if (playback.kind !== "ready") throw new Error("Missing archived range");
+      expect(
+        (
+          await importedMedia.readPlaybackRange({
+            capabilityId: playback.capabilityId,
+            startByte: 0,
+          })
+        ).bytes,
+      ).toEqual(monoPcmWav([30, 40, 50]));
+      await expect(
+        importedMedia.readVerifiedProjectRange(created.projectId, async () => undefined),
+      ).rejects.toThrow("Locator is unavailable");
+      expect((await cache.list())[0]?.verification).toBe("archive_attested");
+      await cache.remove(entry!.id);
+      expect(await importedMedia.openPlayback(request)).toMatchObject({
+        kind: "unavailable",
+        sourceId: created.sourceId,
+      });
+    } finally {
+      await importedMedia.dispose();
+      await media.dispose();
+    }
     expect((await imported.readProject(created.projectId)).records.sources[0]?.locators).toEqual(
       [],
     );

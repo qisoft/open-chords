@@ -37,6 +37,7 @@ import {
   ModelRuntimeInfoSchema,
 } from "./models.ts";
 
+export const MAX_DESKTOP_COMMAND_BYTES = 256 * 1024;
 export const DESKTOP_IPC_PROTOCOL = "open-chords/desktop-ipc";
 export const DESKTOP_IPC_VERSION = "1.0";
 export const DESKTOP_IPC_CHANNELS = {
@@ -473,6 +474,7 @@ export const DesktopResponseSchema = z.discriminatedUnion("type", [
     sampleRate: z.number().int().positive().max(384_000),
     startSourceSample: z.number().int().nonnegative(),
     type: z.literal("media.playback_ready"),
+    offlineVerification: z.enum(["snapshot_fingerprint", "archive_attested"]).optional(),
   }),
   z.strictObject({
     ...correlatedEnvelope,

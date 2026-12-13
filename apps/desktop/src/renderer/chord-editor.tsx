@@ -405,7 +405,17 @@ function DraftSession({
     )?.id;
   });
   const [arrange, setArrange] = useState(false);
-  const focusedMode = clock !== undefined && !arrange;
+  const compact = clock !== undefined || state.events.length >= 32;
+  const focusedMode = compact && !arrange;
+  const moveTargets = useMemo(
+    () =>
+      state.events.map(({ id, value }, index) => ({
+        id,
+        label: `${index + 1}. ${chordLabel(value)}`,
+      })),
+    [state.events],
+  );
+  const reviewedIds = useMemo(() => new Set(state.reviewedIds), [state.reviewedIds]);
   const validationId = useId();
   const minimumDuration = Math.min(
     ...state.events.map((entry) => Math.max(1, entry.endSample - entry.startSample)),
@@ -473,7 +483,7 @@ function DraftSession({
   return (
     <section ref={region} tabIndex={-1} aria-label="Chord Editor" className="chord-editor">
       <h3>Chord Editor</h3>
-      {clock !== undefined && (
+      {compact && (
         <button
           className="arrange"
           disabled={busy || picker !== null}
@@ -537,7 +547,7 @@ function DraftSession({
               <EditorEvent
                 key={event.id}
                 event={event}
-                events={state.events}
+                moveTargets={moveTargets}
                 arrange={arrange}
                 active={event.id === selected}
                 start={timeLabel(event.startSample, snapshot.project.sampleRate)}
@@ -545,7 +555,7 @@ function DraftSession({
                 durationErrorId={state.errors.length > 0 ? validationId : undefined}
                 draft={draft}
                 disabled={busy || state.stale}
-                reviewed={state.reviewedIds.includes(event.id)}
+                reviewed={reviewedIds.has(event.id)}
                 onChoose={() => {
                   if (arrange) {
                     select(event.id);
@@ -610,7 +620,7 @@ function EditorEvent({
   active,
   start,
   event,
-  events,
+  moveTargets,
   minimumDuration,
   durationErrorId,
   reviewed,
@@ -623,7 +633,7 @@ function EditorEvent({
   active: boolean;
   start: string;
   event: DraftEvent;
-  events: DraftEvent[];
+  moveTargets: { id: string; label: string }[];
   minimumDuration: number;
   durationErrorId: string | undefined;
   reviewed: boolean;
@@ -635,6 +645,7 @@ function EditorEvent({
   const element = useRef<HTMLLIElement>(null);
   const handle = useRef<HTMLButtonElement>(null);
   const [target, setTarget] = useState("");
+  const durations = arrange ? [] : draft.durationOptions(event.id);
   const [indicator, setIndicator] = useState<"before" | "after" | null>(null);
   const [announcement, setAnnouncement] = useState("");
   useEffect(() => {
@@ -730,13 +741,14 @@ function EditorEvent({
             Duration{" "}
             <select
               aria-label="Duration"
+              disabled={durations.length === 0}
               aria-invalid={durationErrorId === undefined ? undefined : true}
               aria-describedby={durationErrorId}
               value={event.endSample - event.startSample}
               onChange={(change) => draft.setDuration(event.id, Number(change.target.value))}
             >
               <option value={event.endSample - event.startSample}>Current duration</option>
-              {draft.durationOptions(event.id).map(({ label, samples }) => (
+              {durations.map(({ label, samples }) => (
                 <option key={label} value={samples}>
                   {label}
                 </option>
@@ -751,11 +763,11 @@ function EditorEvent({
               onChange={(change) => setTarget(change.target.value)}
             >
               <option value="">Choose another event</option>
-              {events
+              {moveTargets
                 .filter(({ id }) => id !== event.id)
                 .map((entry) => (
                   <option key={entry.id} value={entry.id}>
-                    {events.indexOf(entry) + 1}. {chordLabel(entry.value)}
+                    {entry.label}
                   </option>
                 ))}
             </select>

@@ -1088,6 +1088,7 @@ test("practice settings and explicit loops survive reopening without following s
 });
 
 test("practice Play starts at the loop boundary and count-in is cancellable by keyboard", async () => {
+  test.setTimeout(60_000);
   const stateRoot = await realpath(await mkdtemp(join(tmpdir(), "open-chords-practice-play-")));
   const library = await openProjectLibrary({ stateRoot });
   const mediaPath = join(stateRoot, "practice.wav");
@@ -1263,8 +1264,17 @@ test("practice Play starts at the loop boundary and count-in is cancellable by k
     await expect(page.getByRole("button", { name: "Cancel count-in" })).toBeVisible();
     await page.getByLabel("Song position").fill("1");
     await expect(page.getByRole("button", { name: "Play", exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "Edit & practice" }).click();
+    await page.getByRole("button", { name: "Song player", exact: true }).click();
     await page.getByRole("button", { name: "Unmute", exact: true }).click();
     await expect.poll(outputLevel).toEqual([95]);
+    await karaoke.click();
+    const size = page.viewportSize();
+    await page.setViewportSize({ width: 490, height: 760 });
+    await page.locator(".sync-words").click();
+    await expect(page.getByRole("dialog", { name: "Word timing" })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await page.setViewportSize(size ?? { width: 1280, height: 800 });
     await page.getByRole("button", { name: "Edit & practice" }).click();
     await page.getByRole("combobox", { name: "Count-in" }).selectOption("0");
     await expect(page.getByRole("combobox", { name: "Count-in" })).toHaveValue("0");
@@ -1359,6 +1369,11 @@ test("lyrics text selection and correction persist through the actual desktop ca
     await page
       .getByRole("textbox", { name: "Lyrics text" })
       .fill("Only these words\nOnly these words");
+    await page.getByRole("button", { name: "Library", exact: true }).click();
+    await page.getByRole("button", { name: "Keep editing", exact: true }).click();
+    await expect(page.getByRole("textbox", { name: "Lyrics text" })).toHaveValue(
+      "Only these words\nOnly these words",
+    );
     await page.getByRole("button", { name: "Save new Lyrics Document" }).click();
     await expect(page.getByRole("status", { name: "Lyrics selection status" })).toHaveText(
       "Lyrics saved",
@@ -1423,6 +1438,9 @@ test("lyric timing corrections use distinct occurrences and durable Undo/Redo wi
       "user_marked_unmatched",
     );
     await panel.getByLabel("Start seconds").fill("0.05");
+    await page.getByRole("button", { name: "Song player", exact: true }).click();
+    await page.getByRole("button", { name: "Keep editing", exact: true }).click();
+    await expect(panel.getByLabel("Start seconds")).toHaveValue("0.05");
     await expect(panel.getByRole("button", { name: "Save timing", exact: true })).toBeDisabled();
     await expect(panel.getByRole("button", { name: "Mark untimed", exact: true })).toBeDisabled();
     await panel.getByRole("button", { name: "Reset timing draft" }).click();

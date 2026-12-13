@@ -163,6 +163,7 @@ it("waits for interrupted WAV verification before removing a song workspace", as
   const open = nodeLocalMediaFileSystem.open.bind(nodeLocalMediaFileSystem);
   const closed = vi.fn<() => void>();
   const reads = vi.fn<() => void>();
+  const staging = vi.spyOn(media, "stageAnalysisInput");
   vi.spyOn(nodeLocalMediaFileSystem, "open").mockImplementation(async (path, flags) => {
     const handle = await open(path, flags);
     return {
@@ -187,8 +188,10 @@ it("waits for interrupted WAV verification before removing a song workspace", as
   await started.promise;
   controller.abort();
   const state = join(stateRoot, "song-analysis", first, "analysis-jobs/state.json");
-  await expect.poll(async () => await readFile(state, "utf8")).toContain('"cancelling"');
   try {
+    // The durable intent is visible before fsync and delivery of the abort signal.
+    await expect.poll(() => staging.mock.calls[0]?.[0].signal?.aborted).toBe(true);
+    expect(await readFile(state, "utf8")).toContain('"cancelling"');
     expect(await readdir(join(stateRoot, "alignment-workspaces"))).toHaveLength(1);
     expect(await readdir(join(stateRoot, "native"))).toHaveLength(1);
   } finally {

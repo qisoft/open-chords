@@ -170,9 +170,11 @@ async function runEngine(
     const { workspace, runtimeRoot, windowsProfile } = prepared;
     signal.throwIfAborted();
     const audio = await media.stageAnalysisInput({
+      signal,
       projectId,
       destinationPath: join(workspace, "audio.wav"),
     });
+    signal.throwIfAborted();
     if (audio.durationSamples !== input.duration || audio.sampleRate !== input.rate)
       throw new Error("Audio changed");
     const request = JSON.stringify({
@@ -181,6 +183,7 @@ async function runEngine(
     });
     if (Buffer.byteLength(request) > 1024 * 1024) throw Error("Oversized karaoke request");
     await writeFile(join(workspace, "request.json"), request, { flag: "wx", mode: 0o600 });
+    signal.throwIfAborted();
     const lease = fusion.acquire();
     if (!lease) throw Error("Model pack unavailable");
     try {

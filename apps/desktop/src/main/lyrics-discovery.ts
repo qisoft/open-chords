@@ -215,31 +215,38 @@ export class LyricsDiscovery {
         url.searchParams.set("fmt", "json3");
         const data = subtitleBodySchema.parse(JSON.parse(await this.#read(url, signal)));
         let hasWords = false;
-        const cues = data.events
-          .filter((event) => event.segs?.some((segment) => segment.utf8.trim()))
-          .map((event, index) => {
-            if (event.dDurationMs === undefined || event.dDurationMs <= 0)
-              throw new Error("Subtitle timing unavailable");
-            const segments = event.segs!;
-            const timed = segments.some((s) => s.tOffsetMs !== undefined);
-            hasWords ||= timed;
-            const text = segments
-              .map((segment, segmentIndex) => {
-                if (!timed) return segment.utf8;
-                const offset = segment.tOffsetMs ?? (segmentIndex === 0 ? 0 : undefined);
-                if (offset === undefined || offset >= event.dDurationMs!) return segment.utf8;
-                return "<" + subtitleStamp(event.tStartMs + offset) + ">" + segment.utf8;
-              })
-              .join("")
-              .replaceAll(/\r\n?/g, "\n")
-              .split("\n")
-              .filter((line) => line.trim().length > 0)
-              .join("\n");
-            return `${index + 1}\n${subtitleStamp(event.tStartMs)} --> ${subtitleStamp(event.tStartMs + event.dDurationMs)}\n${text}`;
-          });
+        const serializeCues = (includeOffsets: boolean) =>
+          data.events
+            .filter((event) => event.segs?.some((segment) => segment.utf8.trim()))
+            .map((event, index) => {
+              if (event.dDurationMs === undefined || event.dDurationMs <= 0)
+                throw new Error("Subtitle timing unavailable");
+              const segments = event.segs!;
+              const timed = includeOffsets && segments.some((s) => s.tOffsetMs !== undefined);
+              hasWords ||= timed;
+              const text = segments
+                .map((segment, segmentIndex) => {
+                  if (!timed) return segment.utf8;
+                  const offset = segment.tOffsetMs ?? (segmentIndex === 0 ? 0 : undefined);
+                  if (offset === undefined || offset >= event.dDurationMs!) return segment.utf8;
+                  return "<" + subtitleStamp(event.tStartMs + offset) + ">" + segment.utf8;
+                })
+                .join("")
+                .replaceAll(/\r\n?/g, "\n")
+                .split("\n")
+                .filter((line) => line.trim().length > 0)
+                .join("\n");
+              return `${index + 1}\n${subtitleStamp(event.tStartMs)} --> ${subtitleStamp(event.tStartMs + event.dDurationMs)}\n${text}`;
+            })
+            .join("\n\n");
+        let text = serializeCues(true);
+        if (hasWords && text.length > 64_000) {
+          hasWords = false;
+          text = serializeCues(false);
+        }
         return {
           input: {
-            text: cues.join("\n\n"),
+            text,
             language: subtitle.language,
             format: hasWords ? "vtt" : "srt",
           },

@@ -1,4 +1,5 @@
 import {
+  MAX_DESKTOP_COMMAND_BYTES,
   DESKTOP_IPC_PROTOCOL,
   DESKTOP_IPC_VERSION,
   DesktopCommandSchema,
@@ -37,7 +38,6 @@ import type { ProjectRecovery } from "./project-recovery.ts";
 import type { DesktopSecurityConfiguration } from "./renderer-security.ts";
 import type { YouTubeService } from "./youtube-service.ts";
 
-const MAX_COMMAND_BYTES = 256 * 1024;
 const MAX_CONCURRENT_MEDIA_COMMANDS = 1;
 const MAX_CONCURRENT_READS = 32;
 const MAX_INVALID_COMMANDS = 3;
@@ -205,7 +205,7 @@ export class DesktopCommandGateway {
       };
     }
 
-    if (encodedSize(rawCommand) > MAX_COMMAND_BYTES) {
+    if (encodedSize(rawCommand) > MAX_DESKTOP_COMMAND_BYTES) {
       return this.#invalid(rawCommand, sender, "Command exceeds the size limit");
     }
 

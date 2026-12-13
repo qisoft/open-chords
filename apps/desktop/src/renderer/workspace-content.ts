@@ -21,6 +21,7 @@ export type WorkspaceLyricLine = Timed & {
   estimated?: boolean;
   corrected?: boolean;
   tokens: WorkspaceLyricToken[];
+  needsReview?: boolean;
   state: string;
 };
 
@@ -53,6 +54,10 @@ export function buildWorkspaceContent(project: ProjectContract) {
       prefix: document!.text.slice(line.startOffset, tokens[0]?.startOffset ?? line.endOffset),
       startSample: lineMatch?.state === "matched" ? lineMatch.startSample : null,
       endSample: lineMatch?.state === "matched" ? lineMatch.endSample : null,
+      needsReview: tokens.some((token) => {
+        const match = tokenTiming.get(token.id);
+        return match?.state === "matched" && match.assertion.state === "low_confidence";
+      }),
       state: lineMatch?.state === "matched" ? lineMatch.assertion.state : "untimed",
       tokens: tokens.map((token, index) => {
         const timing = tokenTiming.get(token.id);

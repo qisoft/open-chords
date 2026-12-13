@@ -195,6 +195,15 @@ export class ProjectArchiveImports {
         );
       });
       if (redefined) throw new ImportRejected("source_conflict");
+      if (source.identity.kind === "youtube") {
+        // The global catalog includes every acquisition. Only retain the
+        // library-owned snapshots that actually belong to this project.
+        const requested = new Set(source.snapshots.map((snapshot) => snapshot.id));
+        const snapshots = established.snapshots.filter((snapshot) => requested.has(snapshot.id));
+        if (!snapshots.length && source.id === document.records.projectRange.sourceId)
+          throw new ImportRejected("source_conflict");
+        return { ...established, snapshots };
+      }
       return established;
     });
     const adopted = { ...document, records: { ...document.records, sources } };

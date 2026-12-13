@@ -148,6 +148,9 @@ export function LyricsViewport({
                   </time>
                 )}
                 {block.value.text}
+                {(block.value.needsReview || block.value.state === "low_confidence") && (
+                  <small className="lyric-timing"> Timing needs review</small>
+                )}
               </button>
             ) : block.kind === "lyric" ? (
               <>

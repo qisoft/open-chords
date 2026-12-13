@@ -184,7 +184,7 @@ function App() {
         {error && <p role="alert">{error}</p>}
         {pendingSong && (
           <dialog
-            aria-label="Discard chord draft?"
+            aria-label="Discard unsaved edits?"
             ref={(node) => {
               if (node && !node.open) node.showModal();
             }}
@@ -192,8 +192,7 @@ function App() {
           >
             <h2>Open another project?</h2>
             <p>
-              Opening it will discard the current chord draft. The other project is saved in your
-              library.
+              Opening it will discard unsaved edits. The other project is saved in your library.
             </p>
             <button onClick={() => setPendingSong(null)}>Keep editing</button>
             <button onClick={() => void switchSong(pendingSong.id, pendingSong.message)}>

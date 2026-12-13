@@ -10,7 +10,7 @@ import {
   type EditTransaction,
 } from "@open-chords/domain";
 import { Check, RotateCcw, Timer, TimerOff } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 function AlignmentOptions({ studio, children }: { studio: boolean; children: React.ReactNode }) {
   return studio ? (
@@ -24,6 +24,7 @@ function AlignmentOptions({ studio, children }: { studio: boolean; children: Rea
 }
 
 export function LyricsTiming({
+  onDirty,
   api,
   cue,
   studio = false,
@@ -32,6 +33,7 @@ export function LyricsTiming({
   available = true,
   snapshot,
 }: {
+  onDirty?: ((dirty: boolean) => void) | undefined;
   studio?: boolean;
   visible?: boolean;
   quick?: boolean;
@@ -40,6 +42,14 @@ export function LyricsTiming({
   api: OpenChordsDesktopApi;
   snapshot: ProjectSnapshotResponse;
 }) {
+  const [editing, setEditing] = useState(false);
+  const markDirty = useCallback(
+    (dirty: boolean) => {
+      setEditing(dirty);
+      onDirty?.(dirty);
+    },
+    [onDirty],
+  );
   const [open, setOpen] = useState(quick || studio);
   useEffect(() => {
     if (cue) setOpen(true);
@@ -106,7 +116,7 @@ export function LyricsTiming({
           type="button"
           className="secondary-button"
           aria-expanded={open}
-          disabled={!document || !active}
+          disabled={!document || !active || editing}
           onClick={() => setOpen(!open)}
         >
           <Timer size={16} aria-hidden="true" /> Lyrics timing
@@ -116,6 +126,7 @@ export function LyricsTiming({
         <>
           {!quick && document && active && (
             <TimingCorrection
+              onDirty={markDirty}
               studio={studio}
               cue={cue}
               key={`${project.id}:${document.id}:${active.analysisRevisionId}:${active.lyricsAlignmentId ?? "untimed"}`}
@@ -242,7 +253,7 @@ export function LyricsTiming({
                 Timing result{" "}
                 <select
                   value={active?.lyricsAlignmentId ?? ""}
-                  disabled={pending}
+                  disabled={pending || editing}
                   onChange={(event) =>
                     void perform({
                       type: "select",
@@ -274,11 +285,13 @@ export function LyricsTiming({
 }
 
 function TimingCorrection({
+  onDirty,
   api,
   cue,
   studio = false,
   snapshot,
 }: {
+  onDirty?: ((dirty: boolean) => void) | undefined;
   studio?: boolean;
   cue?: { id: string } | undefined;
   api: OpenChordsDesktopApi;
@@ -289,6 +302,11 @@ function TimingCorrection({
   const document = project.lyricsDocuments.find((item) => item.id === active.lyricsDocumentId)!;
   const alignment = materializeEffectiveTimeline(project).lyricsAlignment;
   const anchors = resolveLyricsAnchors(project);
+  const [dirty, setDirty] = useState(false);
+  useLayoutEffect(() => {
+    onDirty?.(dirty);
+    return () => onDirty?.(false);
+  }, [dirty, onDirty]);
   const [target, setTarget] = useState("");
   const appliedCue = useRef<{ id: string } | undefined>(undefined);
   useEffect(() => {
@@ -298,6 +316,10 @@ function TimingCorrection({
     }
   });
   function choose(value: string) {
+    if (dirty) {
+      setMessage("Save or reset the current timing draft before changing the selection.");
+      return;
+    }
     setTarget(value);
     setBaseRevision(snapshot.projectRevisionId);
     setFirst("");
@@ -343,6 +365,7 @@ function TimingCorrection({
       });
       if (response.type === "desktop.error") setMessage(response.message);
       else {
+        setDirty(false);
         setMessage(success);
         setBaseRevision(response.projectRevisionId);
       }
@@ -419,7 +442,13 @@ function TimingCorrection({
             return (
               <option key={token.id} value={`word:${token.id}`}>
                 Word {index + 1}: {token.text} ·{" "}
-                {timing?.state === "matched" ? "timed" : (timing?.reasonCode ?? "untimed")}
+                {timing?.state === "matched"
+                  ? timing.assertion.reasonCodes.includes("user_authored")
+                    ? "Manual timing"
+                    : timing.assertion.state === "low_confidence"
+                      ? "Low confidence · review"
+                      : "Timed"
+                  : (timing?.reasonCode ?? "untimed")}
               </option>
             );
           })}
@@ -430,7 +459,13 @@ function TimingCorrection({
             return (
               <option key={line.id} value={`line:${line.id}`}>
                 Line {index + 1}: {document.text.slice(line.startOffset, line.endOffset)} ·{" "}
-                {timing?.state === "matched" ? "timed" : (timing?.reasonCode ?? "untimed")}
+                {timing?.state === "matched"
+                  ? timing.assertion.reasonCodes.includes("user_authored")
+                    ? "Manual timing"
+                    : timing.assertion.state === "low_confidence"
+                      ? "Low confidence · review"
+                      : "Timed"
+                  : (timing?.reasonCode ?? "untimed")}
               </option>
             );
           })}
@@ -445,6 +480,7 @@ function TimingCorrection({
           value={start}
           disabled={busy}
           onChange={(event) => {
+            setDirty(true);
             setStart(event.target.value);
           }}
         />
@@ -458,6 +494,7 @@ function TimingCorrection({
           value={end}
           disabled={busy}
           onChange={(event) => {
+            setDirty(true);
             setEnd(event.target.value);
           }}
         />
@@ -479,6 +516,7 @@ function TimingCorrection({
           type="button"
           disabled={busy}
           onClick={() => {
+            setDirty(false);
             setTarget("");
             setFirst("");
             setLast("");
@@ -502,6 +540,7 @@ function TimingCorrection({
             <select
               value={first}
               onChange={(event) => {
+                setDirty(true);
                 setFirst(event.target.value);
               }}
             >
@@ -518,6 +557,7 @@ function TimingCorrection({
             <select
               value={last}
               onChange={(event) => {
+                setDirty(true);
                 setLast(event.target.value);
               }}
             >

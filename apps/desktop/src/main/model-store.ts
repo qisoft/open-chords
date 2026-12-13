@@ -180,7 +180,8 @@ export class ModelStore {
   #path(pack: AlignmentPack) {
     return join(this.#root, "packs", digest(JSON.stringify(pack)));
   }
-  async #installed(pack: AlignmentPack) {
+  async #installed(pack: AlignmentPack, signal?: AbortSignal) {
+    signal?.throwIfAborted();
     try {
       const root = this.#path(pack);
       if (!(await lstat(root)).isDirectory()) return false;
@@ -193,7 +194,7 @@ export class ModelStore {
       for (const artifact of pack.artifacts) {
         const path = join(root, artifact.sha256);
         if (artifact.format === "file") {
-          if (!(await verifyFile(path, artifact.bytes, artifact.sha256))) return false;
+          if (!(await verifyFile(path, artifact.bytes, artifact.sha256, signal))) return false;
         } else {
           if (!(await lstat(path)).isDirectory() || !artifact.files) return false;
           for (const file of artifact.files) {
@@ -202,25 +203,29 @@ export class ModelStore {
               parent = join(parent, part);
               if (!(await lstat(parent)).isDirectory()) return false;
             }
-            if (!(await verifyFile(join(path, file.path), file.bytes, file.sha256))) return false;
+            if (!(await verifyFile(join(path, file.path), file.bytes, file.sha256, signal)))
+              return false;
           }
         }
       }
       return true;
     } catch {
+      signal?.throwIfAborted();
       return false;
     }
   }
-  async list() {
+  async list(signal?: AbortSignal) {
+    signal?.throwIfAborted();
     await assertStoreDirectories(this.#root);
     return Promise.all(
       this.#packs.map(async (pack) => ({
         ...structuredClone(pack),
-        installed: await this.#installed(pack),
+        installed: await this.#installed(pack, signal),
       })),
     );
   }
-  async resolve(reference: { id: string; version: string; sha256: string }) {
+  async resolve(reference: { id: string; version: string; sha256: string }, signal?: AbortSignal) {
+    signal?.throwIfAborted();
     await assertStoreDirectories(this.#root);
     for (const pack of this.#packs) {
       const artifact = pack.artifacts.find(
@@ -229,7 +234,7 @@ export class ModelStore {
           item.version === reference.version &&
           item.sha256 === reference.sha256,
       );
-      if (!artifact || !(await this.#installed(pack))) continue;
+      if (!artifact || !(await this.#installed(pack, signal))) continue;
       return join(this.#path(pack), artifact.sha256);
     }
     return null;
@@ -427,12 +432,13 @@ async function readMetadata(path: string) {
   return Buffer.concat(chunks).toString("utf8");
 }
 
-async function verifyFile(path: string, bytes: number, expectedHash: string) {
+async function verifyFile(path: string, bytes: number, expectedHash: string, signal?: AbortSignal) {
+  signal?.throwIfAborted();
   const stat = await lstat(path);
   if (!stat.isFile() || stat.size !== bytes) return false;
   const hash = createHash("sha256");
   let observed = 0;
-  for await (const chunk of createReadStream(path)) {
+  for await (const chunk of createReadStream(path, { signal })) {
     observed += chunk.length;
     if (observed > bytes) return false;
     hash.update(chunk);
