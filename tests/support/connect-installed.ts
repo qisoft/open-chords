@@ -3,7 +3,7 @@ import type { ChildProcess } from "node:child_process";
 import { chromium, errors, expect } from "@playwright/test";
 
 // The debugging endpoint can respond before Electron has created its first window.
-export async function connectInstalled(endpoint: string, child: ChildProcess) {
+export async function connectInstalled(endpoint: string, child: ChildProcess, timeout: number) {
   function assertRunning() {
     if (child.exitCode !== null || child.signalCode !== null)
       throw new Error("Installed application exited before renderer attachment");
@@ -16,14 +16,14 @@ export async function connectInstalled(endpoint: string, child: ChildProcess) {
           .then((response) => response.json())
           .catch(() => []);
       },
-      { timeout: process.platform === "win32" ? 120000 : 30000 },
+      { timeout },
     )
     .toContainEqual(
       expect.objectContaining({ type: "page", url: expect.stringMatching(/^open-chords:\/\//) }),
     );
   // Reattach only before any test actions have been issued.
-  const attach = (timeout: number) =>
-    chromium.connectOverCDP(endpoint, { noDefaults: true, timeout });
+  const attach = (handshake: number) =>
+    chromium.connectOverCDP(endpoint, { noDefaults: true, timeout: handshake });
   try {
     return await attach(10000);
   } catch (error) {

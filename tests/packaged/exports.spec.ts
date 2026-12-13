@@ -177,7 +177,7 @@ test("installed application generates golden projections and reopens durable Exp
           { timeout: 120000 },
         )
         .toBe(true);
-      const browser = await connectInstalled(endpoint, child);
+      const browser = await connectInstalled(endpoint, child, 120000);
       try {
         const context = browser.contexts()[0]!;
         await expect

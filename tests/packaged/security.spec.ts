@@ -323,6 +323,8 @@ test("shell exposes only named capabilities and manifest assets", { tag: "@smoke
   const application = spawn(
     executablePath,
     [
+      "--disable-backgrounding-occluded-windows",
+      "--disable-renderer-backgrounding",
       `--remote-debugging-port=${String(debuggingPort)}`,
       `--user-data-dir=${playbackState}`,
       "--open-chords-startup-diagnostics",

@@ -111,7 +111,11 @@ async function installed(installation: string, state: string) {
         { timeout: 30000 },
       )
       .toBe(true);
-    const browser = await connectInstalled(endpoint, child);
+    const browser = await connectInstalled(
+      endpoint,
+      child,
+      process.platform === "win32" ? 120000 : 30000,
+    );
     try {
       const context = browser.contexts()[0]!;
       await expect

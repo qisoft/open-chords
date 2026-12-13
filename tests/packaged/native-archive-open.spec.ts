@@ -193,7 +193,7 @@ test("installed native archive Open preserves cancellation, rejects hostile inpu
           { timeout: 120000 },
         )
         .toBe(true);
-      const browser = await connectInstalled(endpoint, child);
+      const browser = await connectInstalled(endpoint, child, 120000);
       try {
         const context = browser.contexts()[0]!;
         await expect

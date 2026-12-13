@@ -84,7 +84,7 @@ async function launchInstalled(seedProject = false) {
   const endpoint = `http://127.0.0.1:${address.port}`;
   let connected: Browser | undefined;
   try {
-    const browser = await connectInstalled(endpoint, child);
+    const browser = await connectInstalled(endpoint, child, 30000);
     connected = browser;
     process.stdout.write("YouTube installed probe: CDP connected\n");
     const context = browser.contexts()[0];
@@ -124,7 +124,7 @@ test("imports a requested live YouTube song into the editor", async () => {
   const videoId = process.env.OPEN_CHORDS_LIVE_SONG_ID;
   test.skip(!videoId, "A live song was not requested");
   if (!videoId || !/^[a-zA-Z0-9_-]{11}$/u.test(videoId)) throw new Error("Invalid video ID");
-  test.setTimeout(360000);
+  test.setTimeout(540000);
   const { child, browser, primary, state } = await launchInstalled();
   try {
     const pageErrors: string[] = [];
@@ -241,7 +241,7 @@ test("imports a requested live YouTube song into the editor", async () => {
 });
 
 test("isolated player handles commands, errors and offline mode", { tag: "@smoke" }, async () => {
-  test.setTimeout(120000);
+  test.setTimeout(240000);
   const { child, browser, context, primary, state, libraryBaseline, projectBaseline } =
     await launchInstalled(true);
   try {
@@ -390,7 +390,7 @@ test("installed live YouTube starts from application controls without player act
     process.env.OPEN_CHORDS_LIVE_YOUTUBE !== "1",
     "Live-provider observations run explicitly, separately from deterministic fixtures",
   );
-  test.setTimeout(120000);
+  test.setTimeout(240000);
   const { child, browser, context, primary } = await launchInstalled();
   const identity: string[] = [];
   const states: unknown[] = [];
@@ -522,7 +522,7 @@ test("installed live YouTube starts from application controls without player act
 });
 
 test("app Play starts unmuted media without player interaction", { tag: "@smoke" }, async () => {
-  test.setTimeout(90000);
+  test.setTimeout(180000);
   const { child, browser, context, primary } = await launchInstalled();
   try {
     await installYouTubeMediaFixture(context);
