@@ -448,7 +448,7 @@ async function runAcquisitionProof(reportStage: (stage: AcquisitionProofStage) =
   reportStage("initialization_cleanup");
   const initializationCleanupRecoverable = await proveInitializationCleanupRecovery(jobOptions);
   reportStage("result_writing");
-  process.stdout.write(
+  const report =
     JSON.stringify({
       proof: "brokered-extractor",
       ...result.containment,
@@ -472,7 +472,10 @@ async function runAcquisitionProof(reportStage: (stage: AcquisitionProofStage) =
       temporaryMediaRemoved:
         (await readdir(join(library.activeRoot, "source-snapshots", job.snapshotId!))).join() ===
         "snapshot.json",
-    }) + "\n",
-  );
+    }) + "\n";
+  // Electron exits immediately when this proof resolves. Drain the pipe first.
+  await new Promise<void>((resolve, reject) => {
+    process.stdout.write(report, (error) => (error ? reject(error) : resolve()));
+  });
   reportStage("complete");
 }

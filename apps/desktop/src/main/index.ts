@@ -315,7 +315,11 @@ if (
           importLog.trace(`initialization_error=${code}`);
           console.warn(`Acquisition unavailable: ${code}`);
         }
-        lyricsDiscovery = await openLyricsDiscovery({ stateRoot, network });
+        lyricsDiscovery = await openLyricsDiscovery({
+          stateRoot,
+          network,
+          version: app.getVersion(),
+        });
         const metadata = new YouTubeMetadata({ network });
         const songOptions = acquisition && {
           trace: importLog.trace,

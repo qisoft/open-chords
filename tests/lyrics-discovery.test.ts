@@ -29,11 +29,12 @@ const record = {
 it("searches only explicitly, returns metadata candidates, and Offline Mode persists and prevents transfers", async () => {
   let requests = 0;
   const stateRoot = await root();
-  const fetcher: typeof fetch = async () => {
+  const fetcher: typeof fetch = async (_url, init) => {
+    expect(new Headers(init?.headers).get("User-Agent")).toContain("OpenChords/1.2.3 ");
     requests++;
     return Response.json([record, { ...record, id: 13, albumName: "Live" }]);
   };
-  const discovery = await openLyricsDiscovery({ stateRoot, fetch: fetcher });
+  const discovery = await openLyricsDiscovery({ stateRoot, fetch: fetcher, version: "1.2.3" });
   expect(requests).toBe(0);
   const candidates = await discovery.search(
     { provider: "lrclib", query: "Example" },

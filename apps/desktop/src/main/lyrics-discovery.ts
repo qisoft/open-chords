@@ -22,17 +22,20 @@ const recordSchema = z.object({
 });
 export async function openLyricsDiscovery(options: {
   stateRoot: string;
+  version?: string;
   fetch?: typeof fetch;
   network?: NetworkMode;
 }) {
   return new LyricsDiscovery(
     options.network ?? (await openNetworkMode(options.stateRoot)),
     options.fetch ?? fetch,
+    options.version,
   );
 }
 
 export class LyricsDiscovery {
   readonly #network: NetworkMode;
+  readonly #userAgent: string;
   readonly #fetch: typeof fetch;
   #controller: AbortController | null = null;
   #candidates = new Map<
@@ -53,7 +56,8 @@ export class LyricsDiscovery {
     }
   >();
   #expiry: ReturnType<typeof setTimeout> | null = null;
-  constructor(network: NetworkMode, fetcher: typeof fetch) {
+  constructor(network: NetworkMode, fetcher: typeof fetch, version = "dev") {
+    this.#userAgent = `OpenChords/${version} (https://github.com/qisoft/open-chords)`;
     this.#network = network;
     this.#fetch = fetcher;
     network.subscribe(() => this.cancel());
@@ -79,7 +83,7 @@ export class LyricsDiscovery {
       credentials: "omit",
       headers: {
         Accept: "application/json",
-        "User-Agent": "OpenChords/0.1.0 (https://github.com/qisoft/open-chords)",
+        "User-Agent": this.#userAgent,
       },
     });
     if (!response.ok || !response.body) {

@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -163,3 +164,30 @@ it("preserves separately signed and hashed containment payloads", () => {
     ]),
   ).toBe(false);
 });
+
+it.skipIf(process.platform !== "darwin")(
+  "bounds file descriptors during parallel macOS signing scans",
+  () => {
+    const detector = require.resolve("isbinaryfile", {
+      paths: [require.resolve("@electron/osx-sign")],
+    });
+    const probe = `
+    const {isBinaryFile} = require(process.argv[1]);
+    const assert = require("node:assert/strict");
+    (async () => {
+      const missing = await Promise.allSettled(Array.from({ length: 64 }, () => isBinaryFile(process.argv[1] + ".missing")));
+      assert(missing.every(result => result.status === "rejected" && result.reason.code === "ENOENT"));
+      const results = await Promise.all(Array.from({ length: 1024 }, (_, i) => isBinaryFile(i % 2 ? process.execPath : process.argv[1])));
+      assert(results.every((binary,i)=>binary === Boolean(i % 2)));
+      console.log("complete");
+    })().catch(error => { console.error(error); process.exitCode = 1; });
+  `;
+    expect(
+      execFileSync(
+        "/bin/sh",
+        ["-c", 'ulimit -Sn 128 && exec "$@"', "scan", process.execPath, "-e", probe, detector],
+        { encoding: "utf8", timeout: 10000 },
+      ).trim(),
+    ).toBe("complete");
+  },
+);

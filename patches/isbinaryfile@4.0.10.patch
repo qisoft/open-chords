@@ -1,7 +1,7 @@
 diff --git a/lib/index.js b/lib/index.js
 --- a/lib/index.js
 +++ b/lib/index.js
-@@ -36,6 +36,10 @@ class Reader {
+@@ -36,6 +36,10 @@
          return this.fileBuffer[this.offset++];
      }
      next(len) {
@@ -12,3 +12,62 @@ diff --git a/lib/index.js b/lib/index.js
          const n = new Array();
          for (let i = 0; i < len; i++) {
              n[i] = this.nextByte();
+@@ -95,34 +99,30 @@
+     }
+     return numMessages > 0;
+ }
+-function isBinaryFile(file, size) {
+-    return __awaiter(this, void 0, void 0, function* () {
+-        if (isString(file)) {
+-            const stat = yield statAsync(file);
+-            isStatFile(stat);
+-            const fileDescriptor = yield openAsync(file, 'r');
+-            const allocBuffer = Buffer.alloc(MAX_BYTES);
+-            // Read the file with no encoding for raw buffer access.
+-            // NB: something is severely wrong with promisify, had to construct my own Promise
+-            return new Promise((fulfill, reject) => {
+-                fs.read(fileDescriptor, allocBuffer, 0, MAX_BYTES, 0, (err, bytesRead, _) => {
+-                    closeAsync(fileDescriptor);
+-                    if (err) {
+-                        reject(err);
+-                    }
+-                    else {
+-                        fulfill(isBinaryCheck(allocBuffer, bytesRead));
+-                    }
+-                });
+-            });
+-        }
+-        else {
+-            if (size === undefined) {
+-                size = file.length;
+-            }
+-            return isBinaryCheck(file, size);
+-        }
+-    });
++// The signing walker visits the whole application concurrently. Keep a slot
++// until close finishes, including when a read or a signature check fails.
++const readAsync = util_1.promisify(fs.read);
++const waiting = [];
++let available = 16;
++async function isBinaryFile(file, size) {
++    if (!isString(file)) return isBinaryCheck(file, size === undefined ? file.length : size);
++    if (available > 0) available--;
++    else await new Promise(resolve => waiting.push(resolve));
++    try {
++        isStatFile(await statAsync(file));
++        const buffer = Buffer.alloc(MAX_BYTES);
++        const descriptor = await openAsync(file, 'r');
++        try {
++            const { bytesRead } = await readAsync(descriptor, buffer, 0, MAX_BYTES, 0);
++            return isBinaryCheck(buffer, bytesRead);
++        } finally {
++            await closeAsync(descriptor);
++        }
++    } finally {
++        const next = waiting.shift();
++        if (next) next();
++        else available++;
++    }
+ }
+ exports.isBinaryFile = isBinaryFile;
+ function isBinaryFileSync(file, size) {

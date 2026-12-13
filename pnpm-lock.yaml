@@ -21,7 +21,7 @@ patchedDependencies:
     hash: c936d3b8639d85d524a0e31981a363ad5d592423897170eea6a17137634c1acd
     path: patches/fontkit@2.0.4.patch
   isbinaryfile@4.0.10:
-    hash: 26dc92fe6bcb791dbf32b173473cf50043b95c20de69deec2bd49c4a4eba03ef
+    hash: 7f6f4881a1e2e07fbee3b73326031dd48955c518025d0c14b90cf48c8035e9e9
     path: patches/isbinaryfile@4.0.10.patch
 
 importers:
@@ -3486,7 +3486,7 @@ snapshots:
       compare-version: 0.1.2
       debug: 4.4.3
       fs-extra: 10.1.0
-      isbinaryfile: 4.0.10(patch_hash=26dc92fe6bcb791dbf32b173473cf50043b95c20de69deec2bd49c4a4eba03ef)
+      isbinaryfile: 4.0.10(patch_hash=7f6f4881a1e2e07fbee3b73326031dd48955c518025d0c14b90cf48c8035e9e9)
       minimist: 1.2.8
       plist: 3.1.1
     transitivePeerDependencies:
@@ -4959,7 +4959,7 @@ snapshots:
 
   is-unicode-supported@0.1.0: {}
 
-  isbinaryfile@4.0.10(patch_hash=26dc92fe6bcb791dbf32b173473cf50043b95c20de69deec2bd49c4a4eba03ef): {}
+  isbinaryfile@4.0.10(patch_hash=7f6f4881a1e2e07fbee3b73326031dd48955c518025d0c14b90cf48c8035e9e9): {}
 
   isexe@2.0.0: {}
 
