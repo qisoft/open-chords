@@ -52,6 +52,7 @@ module.exports = {
           ]),
     ],
     osxSign: {
+      continueOnError: false,
       identity: "-",
       identityValidation: false,
       ignore: isPreverifiedContainmentPath,

@@ -7,11 +7,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { CONTRACT_VERSION, ProjectEnvelopeSchema } from "@open-chords/contracts";
-import { chromium, expect, test } from "@playwright/test";
+import { expect, test } from "@playwright/test";
 import extractZip from "extract-zip";
 
 import { openNetworkMode } from "../../apps/desktop/src/main/network-mode.ts";
 import { openProjectLibrary } from "../../apps/desktop/src/main/project-library.ts";
+import { connectInstalled } from "../support/connect-installed.ts";
 import { goldenRecords } from "../support/editor-fixture.ts";
 import { packageVersion } from "./release-manifest-file.ts";
 
@@ -110,7 +111,7 @@ async function installed(installation: string, state: string) {
         { timeout: 30000 },
       )
       .toBe(true);
-    const browser = await chromium.connectOverCDP(endpoint);
+    const browser = await connectInstalled(endpoint, child);
     try {
       const context = browser.contexts()[0]!;
       await expect

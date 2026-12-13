@@ -2635,13 +2635,13 @@ test("installed local Source refusals and matching relink preserve Project revis
           state,
           `(async () => {
           ${openInstalledProject(created.projectId)}
-      const deadline = Date.now() + 10000;
+          const deadline = Date.now() + 10000;
           while (Date.now() < deadline) {
             const alert = document.querySelector('.source-status[role="alert"]');
-            if (alert?.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) break;
+            if (alert?.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) return await window.openChords.media.relinkSource(${JSON.stringify(created.sourceId)});
             await new Promise(resolve => setTimeout(resolve, 25));
           }
-          return await window.openChords.media.relinkSource(${JSON.stringify(created.sourceId)});
+          throw new Error("Source relink alert was not visible");
         })()`,
           env,
           installedMediaPickerDriver(scenario, selectedPath),

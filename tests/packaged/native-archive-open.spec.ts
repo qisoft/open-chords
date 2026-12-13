@@ -7,7 +7,7 @@ import { join } from "node:path";
 
 import { ProjectEnvelopeSchema } from "@open-chords/contracts";
 import { canonicalSerialize } from "@open-chords/domain";
-import { chromium, expect, test } from "@playwright/test";
+import { expect, test } from "@playwright/test";
 import extractZip from "extract-zip";
 
 import { openNetworkMode } from "../../apps/desktop/src/main/network-mode.ts";
@@ -18,6 +18,7 @@ import {
 } from "../../apps/desktop/src/main/project-archive-format.ts";
 import { openProjectLibrary } from "../../apps/desktop/src/main/project-library.ts";
 import { prepareArchiveProofFixture } from "../support/archive-proof-fixture.ts";
+import { connectInstalled } from "../support/connect-installed.ts";
 import { goldenRecords } from "../support/editor-fixture.ts";
 import { leadSheetProject } from "../support/export-fixture.ts";
 import { installedArchiveCancelDiagnostic } from "../support/installed-archive-cancel-diagnostic.ts";
@@ -192,7 +193,7 @@ test("installed native archive Open preserves cancellation, rejects hostile inpu
           { timeout: 120000 },
         )
         .toBe(true);
-      const browser = await chromium.connectOverCDP(endpoint);
+      const browser = await connectInstalled(endpoint, child);
       try {
         const context = browser.contexts()[0]!;
         await expect

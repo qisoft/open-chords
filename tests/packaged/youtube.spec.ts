@@ -6,11 +6,12 @@ import { join } from "node:path";
 
 import { ProjectEnvelopeSchema } from "@open-chords/contracts";
 import { canonicalSerialize } from "@open-chords/domain";
-import { chromium, errors, expect, test, type Browser } from "@playwright/test";
+import { expect, test, type Browser } from "@playwright/test";
 import extractZip from "extract-zip";
 
 import { proofTreeHashes } from "../../apps/desktop/src/main/packaged-proof-tree.ts";
 import { openProjectLibrary } from "../../apps/desktop/src/main/project-library.ts";
+import { connectInstalled } from "../support/connect-installed.ts";
 import { goldenRecords } from "../support/editor-fixture.ts";
 import { leadSheetProject } from "../support/export-fixture.ts";
 import {
@@ -83,35 +84,7 @@ async function launchInstalled(seedProject = false) {
   const endpoint = `http://127.0.0.1:${address.port}`;
   let connected: Browser | undefined;
   try {
-    await expect
-      .poll(
-        // Electron exposes the debug socket before it creates the primary page.
-        async () => {
-          if (child.exitCode !== null || child.signalCode !== null)
-            throw new Error("Installed application exited before opening its window");
-          return fetch(`${endpoint}/json/list`)
-            .then((response) => response.json())
-            .catch(() => []);
-        },
-        { timeout: 30000 },
-      )
-      .toContainEqual(
-        expect.objectContaining({ type: "page", url: expect.stringMatching(/^open-chords:\/\//) }),
-      );
-    // A renderer target can be listed while Playwright's browser handshake is still stalled.
-    // Reattach to the same application before any song or player command has been sent.
-    const connect = (timeout: number) =>
-      chromium.connectOverCDP(endpoint, { noDefaults: true, timeout });
-    const browser = await connect(10000).catch((error: unknown) => {
-      if (
-        !(error instanceof errors.TimeoutError) ||
-        child.exitCode !== null ||
-        child.signalCode !== null
-      )
-        throw error;
-      process.stdout.write("YouTube installed probe: reconnecting to the running application\n");
-      return connect(20000);
-    });
+    const browser = await connectInstalled(endpoint, child);
     connected = browser;
     process.stdout.write("YouTube installed probe: CDP connected\n");
     const context = browser.contexts()[0];
