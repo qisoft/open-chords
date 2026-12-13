@@ -1,7 +1,19 @@
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { constants, createReadStream, createWriteStream, lstatSync, renameSync } from "node:fs";
-import { copyFile, mkdir, lstat, readdir, rename, rm, writeFile } from "node:fs/promises";
+import {
+  constants,
+  createReadStream,
+  createWriteStream,
+  lstatSync,
+  renameSync,
+  mkdirSync,
+  openSync,
+  closeSync,
+  fstatSync,
+  ftruncateSync,
+  unlinkSync,
+} from "node:fs";
+import { copyFile, mkdir, lstat, readdir, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { pipeline } from "node:stream/promises";
@@ -29,45 +41,81 @@ const size = async (path: string) => {
   if (stat && (!stat.isFile() || stat.nlink !== 1)) throw Error("Invalid Fusion file");
   return stat?.size ?? 0;
 };
-// Check one component at a time: recursive mkdir follows existing symlinks
-// and Windows junctions before the leaf can be inspected.
-async function checkDirectory(path: string, create = false): Promise<boolean> {
-  if (create)
-    await mkdir(path, { mode: 0o700 }).catch((error: unknown) => {
-      if (!(error instanceof Error && "code" in error && error.code === "EEXIST")) throw error;
-    });
-  const stat = await lstat(path).catch((error: unknown) => {
-    if (!create && error instanceof Error && "code" in error && error.code === "ENOENT")
-      return null;
-    throw error;
+async function ensureStoreRoot(path: string) {
+  await mkdir(path, { mode: 0o700 }).catch((error: unknown) => {
+    if (!(error instanceof Error && "code" in error && error.code === "EEXIST")) throw error;
   });
-  if (!stat) return false;
-  if (!stat.isDirectory()) throw Error("Invalid Fusion directory");
-  return true;
+  if (!directoryIdentity(path)) throw Error("Missing Fusion directory");
 }
 
-// Reject a replacement directory even when it is a real directory. Call the
-// guard immediately before a mutation, without yielding between checks.
-function directoryGuard(path: string) {
-  const original = lstatSync(path, { bigint: true });
-  if (!original.isDirectory()) throw Error("Invalid Fusion directory");
-  return () => {
-    const current = lstatSync(path, { bigint: true });
-    if (!current.isDirectory() || current.dev !== original.dev || current.ino !== original.ino)
-      throw Error("Fusion directory changed during installation");
+function directoryIdentity(path: string) {
+  const stat = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+  if (!stat) return undefined;
+  if (!stat.isDirectory()) throw Error("Invalid Fusion directory");
+  return `${stat.dev}:${stat.ino}`;
+}
+
+// Snapshot every manifest directory (including missing ones) before yielding.
+// Keep paths relative so the same guard follows active when rotated to previous.
+function guardTree(base: string, files: Asset[], create = false) {
+  const parents = new Set([""]);
+  for (const file of files) {
+    let parent = "";
+    for (const component of file.name.split("/").slice(0, -1)) {
+      parent = join(parent, component);
+      parents.add(parent);
+    }
+  }
+  const directories = Array.from(parents, (parent) => {
+    const path = join(base, parent);
+    if (create && !directoryIdentity(path)) mkdirSync(path, { mode: 0o700 });
+    return { parent, identity: directoryIdentity(path) };
+  });
+  return {
+    present: directories[0]!.identity !== undefined,
+    check(target = base) {
+      for (const { parent, identity } of directories)
+        if (directoryIdentity(join(target, parent)) !== identity)
+          throw Error("Fusion directory changed during installation");
+    },
   };
 }
 
-async function assetParents(base: string, name: string, create = false) {
-  let parent = base;
-  for (const component of name.split("/").slice(0, -1)) {
-    parent = join(parent, component);
-    if (!(await checkDirectory(parent, create))) break;
-  }
+// Detach the checked tree before yielding to asynchronous recursive cleanup.
+// Never re-resolve a reusable slot such as 'previous' in a pending removal.
+async function retire(
+  root: ReturnType<typeof guardTree>,
+  tree: ReturnType<typeof guardTree>,
+  path: string,
+) {
+  root.check();
+  tree.check(path);
+  if (!tree.present) return;
+  const retired = join(dirname(path), ".retired-" + randomUUID());
+  renameSync(path, retired);
+  root.check();
+  tree.check(retired);
+  await rm(retired, { recursive: true, force: true });
+}
+
+function stagedFile(path: string) {
+  const stat = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+  if (stat && (!stat.isFile() || stat.nlink !== 1n)) throw Error("Invalid Fusion file");
+  return stat;
+}
+
+function checkFile(path: string, original: ReturnType<typeof stagedFile>) {
+  const current = stagedFile(path);
+  if (
+    current?.dev !== original?.dev ||
+    current?.ino !== original?.ino ||
+    current?.size !== original?.size ||
+    current?.mtimeNs !== original?.mtimeNs
+  )
+    throw Error("Fusion asset changed during installation");
 }
 
 const exists = async (path: string) => !!(await lstat(path).catch(() => null));
-const clear = (path: string) => rm(path, { recursive: true, force: true });
 async function hash(path: string, signal?: AbortSignal) {
   const h = createHash("sha256");
   for await (const chunk of createReadStream(path, { signal })) h.update(chunk);
@@ -127,9 +175,10 @@ async function download(
   path: string,
   signal: AbortSignal,
   progress: (n: number) => void,
-  beforeWrite: () => Promise<void>,
+  beforeWrite: () => void,
 ) {
-  let offset = await size(path);
+  const original = stagedFile(path);
+  let offset = Number(original?.size ?? 0n);
   let url = new URL(asset.url);
   for (let redirects = 0; redirects < 8; redirects++) {
     const response = await fetch(url, {
@@ -167,10 +216,33 @@ async function download(
       throw Error("range");
     }
     if (!response.body) throw Error("body");
+    let fd: number | undefined;
+    let target: ReturnType<typeof stagedFile>;
     try {
-      await beforeWrite();
-      await size(path);
+      beforeWrite();
+      checkFile(path, original);
+      // Open without truncation. An existing partial file must still be the
+      // exact file whose range was requested, even if the server returned 200.
+      fd = openSync(
+        path,
+        original ? constants.O_WRONLY | (constants.O_NOFOLLOW ?? 0) : "wx",
+        0o600,
+      );
+      const current = fstatSync(fd, { bigint: true });
+      target = current;
+      if (
+        !current.isFile() ||
+        current.nlink !== 1n ||
+        (original &&
+          (current.dev !== original.dev ||
+            current.ino !== original.ino ||
+            current.size !== original.size))
+      )
+        throw Error("Fusion download target changed");
+      beforeWrite();
+      if (!offset) ftruncateSync(fd);
     } catch (error) {
+      if (fd !== undefined) closeSync(fd);
       await response.body.cancel();
       throw error;
     }
@@ -184,10 +256,13 @@ async function download(
           yield chunk;
         }
       },
-      createWriteStream(path, { flags: offset ? "a" : "w", mode: 0o600 }),
+      createWriteStream(path, { fd, start: offset }),
       { signal },
     );
-    if (offset !== asset.bytes) throw Error("incomplete");
+    beforeWrite();
+    const completed = stagedFile(path);
+    if (completed?.dev !== target.dev || completed.ino !== target.ino || offset !== asset.bytes)
+      throw Error("incomplete");
     return;
   }
   throw Error("redirects");
@@ -249,10 +324,10 @@ export class FusionStore {
       return undefined;
     const store = new FusionStore(stateRoot, network, resources, build, files);
     try {
-      await store.checkDirectories();
-      if (!(await exists(store.active)) && (await exists(store.previous)))
-        await rename(store.previous, store.active);
-      if (await exists(store.previous)) await clear(store.previous);
+      await ensureStoreRoot(store.root);
+      const { root, active, previous } = store.snapshot();
+      if (!active.present && previous.present) renameSync(store.previous, store.active);
+      else if (previous.present) await retire(root, previous, store.previous);
       store.info.dismissed = !!(await size(join(store.root, "dismissed")));
       await store.inspect();
       if (await exists(store.stage)) {
@@ -267,20 +342,16 @@ export class FusionStore {
       return undefined;
     }
   }
-  private async checkDirectories() {
-    await checkDirectory(this.root, true);
-    for (const base of [this.active, this.previous, this.stage]) {
-      if (!(await checkDirectory(base))) continue;
-      for (const file of this.files) await assetParents(base, file.name);
-    }
-  }
-  private async stageParent(file: Asset) {
-    if (!(await checkDirectory(this.root)) || !(await checkDirectory(this.stage)))
-      throw Error("Missing Fusion staging directory");
-    await assetParents(this.stage, file.name, true);
+  private snapshot(install = false) {
+    const root = guardTree(this.root, []);
+    if (!root.present) throw Error("Missing Fusion store");
+    const active = guardTree(this.active, this.files);
+    const previous = guardTree(this.previous, this.files);
+    const stage = guardTree(this.stage, this.files, install);
+    return { root, active, previous, stage };
   }
   private async dismiss() {
-    await checkDirectory(this.root, true);
+    await ensureStoreRoot(this.root);
     const path = join(this.root, "dismissed");
     if (!(await size(path))) {
       await rm(path, { force: true });
@@ -317,8 +388,8 @@ export class FusionStore {
     } else await verifyFusionRuntime(this.embeddedRuntime, this.build, signal);
   }
   private async stageInputs(runtime: string, workspace: string, signal: AbortSignal) {
+    const { root, active } = this.snapshot();
     try {
-      await this.checkDirectories();
       if (this.build.archive) {
         await this.verifyPackage(signal);
         const tar = join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe");
@@ -341,7 +412,8 @@ export class FusionStore {
     } catch (error) {
       if (!signal.aborted) {
         this.info.state = "update";
-        await this.checkDirectories();
+        root.check();
+        active.check();
         await rm(join(this.active, "installed"), { force: true });
         this.info.error =
           "Unable to verify the karaoke engine or models. Check free space and repair the installation.";
@@ -374,12 +446,12 @@ export class FusionStore {
       delete info.error;
       info.state = action === "install" ? "downloading" : "removing";
       this.task = (async () => {
-        await this.checkDirectories();
         if (action === "install") await this.install(controller.signal);
         else {
-          await clear(this.stage);
+          const { root, stage, active } = this.snapshot();
+          await retire(root, stage, this.stage);
           if (action === "remove") {
-            await clear(this.active);
+            await retire(root, active, this.active);
             await this.dismiss();
           }
         }
@@ -408,42 +480,47 @@ export class FusionStore {
     return this.task;
   }
   private async install(signal: AbortSignal) {
-    const checkRoot = directoryGuard(this.root);
-    await checkDirectory(this.stage, true);
-    checkRoot();
-    const checkStage = directoryGuard(this.stage);
+    const { root, stage, active, previous } = this.snapshot(true);
     const checkInstallation = () => {
-      checkRoot();
-      checkStage();
+      root.check();
+      stage.check();
+      active.check();
+      previous.check();
       signal.throwIfAborted();
     };
+    const markerPath = join(this.stage, "installed");
+    const oldMarker = stagedFile(markerPath);
+    const verified = new Map<string, ReturnType<typeof stagedFile>>();
     let completed = 0;
     for (const file of this.files) {
       signal.throwIfAborted();
       const path = join(this.stage, file.name);
-      await this.stageParent(file);
       checkInstallation();
-      if ((await size(path)) >= file.bytes && (await hash(path, signal)) !== file.sha) {
-        await this.stageParent(file);
+      const initial = stagedFile(path);
+      if (
+        initial &&
+        (initial.size === 0n ||
+          (Number(initial.size) >= file.bytes && (await hash(path, signal)) !== file.sha))
+      ) {
         checkInstallation();
-        await rm(path, { force: true });
+        checkFile(path, initial);
+        unlinkSync(path);
       }
-      if (!(await size(path))) {
+      if (!stagedFile(path)) {
         for (const base of [this.active, join(homedir(), ".local/share/open-chords/karaoke-v1")]) {
           const source = join(base, file.name);
           if (
             (await size(source).catch(() => 0)) === file.bytes &&
             (await hash(source, signal)) === file.sha
           ) {
-            await this.stageParent(file);
-            await size(path);
             checkInstallation();
-            await copyFile(source, path, constants.COPYFILE_FICLONE);
+            await copyFile(source, path, constants.COPYFILE_FICLONE | constants.COPYFILE_EXCL);
             break;
           }
         }
       }
-      if ((await size(path)) < file.bytes)
+      checkInstallation();
+      if (Number(stagedFile(path)?.size ?? 0n) < file.bytes)
         await download(
           file,
           path,
@@ -451,23 +528,23 @@ export class FusionStore {
           (n) => {
             this.info.received = completed + n;
           },
-          async () => {
-            await this.stageParent(file);
-            checkInstallation();
-          },
+          checkInstallation,
         );
-      if ((await hash(path, signal)) !== file.sha) {
-        await this.stageParent(file);
-        checkInstallation();
-        await rm(path, { force: true });
+      checkInstallation();
+      const candidate = stagedFile(path);
+      const digest = await hash(path, signal);
+      checkInstallation();
+      checkFile(path, candidate);
+      if (!candidate || digest !== file.sha) {
+        if (candidate) unlinkSync(path);
         throw Error("model integrity");
       }
+      verified.set(path, candidate);
       completed += file.bytes;
       this.info.received = completed;
     }
     this.info.state = "preparing";
     await this.verifyPackage(signal);
-    await this.checkDirectories();
     // The launcher copies only manifest assets. Leave any legacy runtime
     // files inert rather than recursively deleting descendants of staging.
     // Replace a stale marker atomically without following its destination.
@@ -475,21 +552,29 @@ export class FusionStore {
     checkInstallation();
     await writeFile(marker, this.revision, { flag: "wx", mode: 0o600 });
     checkInstallation();
-    renameSync(marker, join(this.stage, "installed"));
+    checkFile(markerPath, oldMarker);
+    renameSync(marker, markerPath);
     checkInstallation();
-    await clear(this.previous);
-    const hadActive = await checkDirectory(this.active);
-    checkInstallation();
-    if (hadActive) renameSync(this.active, this.previous);
+    if (previous.present) await retire(root, previous, this.previous);
+    root.check();
+    stage.check();
+    active.check();
+    signal.throwIfAborted();
+    for (const [path, file] of verified) checkFile(path, file);
+    if (directoryIdentity(this.previous)) throw Error("Occupied Fusion backup");
+    if (active.present) renameSync(this.active, this.previous);
     try {
-      checkInstallation();
+      root.check();
+      stage.check();
+      active.check(this.previous);
+      if (directoryIdentity(this.active)) throw Error("Occupied Fusion destination");
       renameSync(this.stage, this.active);
     } catch (error) {
-      checkRoot();
-      if (hadActive) renameSync(this.previous, this.active);
+      root.check();
+      active.check(this.previous);
+      if (active.present && !directoryIdentity(this.active)) renameSync(this.previous, this.active);
       throw error;
     }
-    checkRoot();
-    await clear(this.previous);
+    await retire(root, active, this.previous);
   }
 }

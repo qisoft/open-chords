@@ -212,22 +212,96 @@ it.each(["root", "stage", "asset parent"])(
   },
 );
 
-it("checks asset parents again after waiting for a download", async () => {
-  const { root, store } = await fixture("folder/sample");
-  const outside = join(root, "other");
-  await mkdir(outside);
-  await writeFile(join(outside, "sample"), "private");
-  vi.stubGlobal("fetch", async () => {
+it.each(["link", "parent", "ancestor", "leaf", "partial"])(
+  "preserves an unrelated file after a download %s swap",
+  async (kind) => {
+    const { root, store } = await fixture("folder/inner/sample");
     const folder = join(store.stage, "folder");
-    await rename(folder, join(root, "saved"));
-    await symlink(outside, folder, process.platform === "win32" ? "junction" : "dir");
-    return new Response("abcdef");
-  });
-  await store.action("install");
-  await store.idle();
-  expect(store.info.state).toBe("failed");
-  expect(await readFile(join(outside, "sample"), "utf8")).toBe("private");
-});
+    const parent = join(folder, "inner");
+    const sample = join(parent, "sample");
+    if (kind === "partial") {
+      await mkdir(parent, { recursive: true });
+      await writeFile(sample, "abc");
+    }
+    const outside = join(root, "other");
+    await mkdir(outside);
+    await writeFile(join(outside, "sample"), "private");
+    let swapped = false;
+    vi.stubGlobal("fetch", async () => {
+      if (kind === "ancestor") {
+        await rename(folder, join(root, "original"));
+        await mkdir(folder);
+        // Keep the immediate parent unchanged to exercise the outer guard.
+        await rename(join(root, "original", "inner"), parent);
+        await rename(join(outside, "sample"), sample);
+      } else if (kind === "leaf" || kind === "partial") {
+        if (kind === "partial") await rename(sample, join(root, "saved"));
+        await rename(join(outside, "sample"), sample);
+      } else {
+        await rename(parent, join(root, "saved"));
+        if (kind === "parent") await rename(outside, parent);
+        else await symlink(outside, parent, process.platform === "win32" ? "junction" : "dir");
+      }
+      swapped = true;
+      return new Response("abcdef");
+    });
+    await store.action("install");
+    await store.idle();
+    expect(swapped).toBe(true);
+    expect(store.info.state).toBe("failed");
+    expect(await readFile(sample, "utf8")).toBe("private");
+  },
+);
+
+it.each(["active", "previous"] as const)(
+  "preserves a replaced or newly created %s during publication",
+  async (slot) => {
+    for (const existing of [true, false]) {
+      const { root, store } = await fixture("folder/sample");
+      const target = store[slot];
+      const other = slot === "active" ? store.previous : store.active;
+      if (existing) await mkdir(target);
+      await mkdir(other);
+      await writeFile(join(other, "keep"), "original");
+      vi.stubGlobal("fetch", async () => new Response("abcdef"));
+      let swapped = false;
+      afterMarkerWrite.mockImplementationOnce(async () => {
+        if (existing) await rename(target, join(root, "saved"));
+        await mkdir(target);
+        await writeFile(join(target, "protected"), "private");
+        swapped = true;
+      });
+      await store.action("install");
+      await store.idle();
+      expect(swapped).toBe(true);
+      expect(store.info.state).toBe("failed");
+      expect(await readFile(join(target, "protected"), "utf8")).toBe("private");
+      expect(await readFile(join(other, "keep"), "utf8")).toBe("original");
+    }
+  },
+);
+
+it.each(["active", "previous", "stage"] as const)(
+  "preserves a replaced %s asset directory during publication",
+  async (slot) => {
+    const { root, store } = await fixture("folder/sample");
+    const target = join(store[slot], "folder");
+    await mkdir(target, { recursive: true });
+    vi.stubGlobal("fetch", async () => new Response("abcdef"));
+    let swapped = false;
+    afterMarkerWrite.mockImplementationOnce(async () => {
+      await rename(target, join(root, "saved"));
+      await mkdir(target);
+      await writeFile(join(target, "protected"), "private");
+      swapped = true;
+    });
+    await store.action("install");
+    await store.idle();
+    expect(swapped).toBe(true);
+    expect(store.info.state).toBe("failed");
+    expect(await readFile(join(target, "protected"), "utf8")).toBe("private");
+  },
+);
 
 it.each(["link", "directory", "root"])(
   "rejects a staging %s swap during Fusion publication",
