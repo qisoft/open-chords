@@ -12,6 +12,7 @@ export const YouTubeActionSchema = z.discriminatedUnion("type", [
     type: z.literal("open_song"),
     url: z.string().min(1).max(4096),
     saveOffline: z.boolean().optional(),
+    restoreProjectId: DesktopMessageIdSchema.optional(),
     confirmChangedAudio: z
       .string()
       .regex(/^sha256:[a-f0-9]{64}$/)

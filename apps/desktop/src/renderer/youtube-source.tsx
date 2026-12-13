@@ -15,9 +15,11 @@ export function YouTubeSource({
   api,
   onOpenSong,
   initialUrl = "",
+  restoreProjectId,
 }: {
   api: OpenChordsDesktopApi;
   initialUrl?: string;
+  restoreProjectId?: string;
   onOpenSong: (id: string, message?: string) => Promise<void>;
 }) {
   const [url, setInput] = useState(initialUrl);
@@ -54,6 +56,9 @@ export function YouTubeSource({
         type: "open_song",
         url: url.trim(),
         saveOffline,
+        ...(restoreProjectId && initialUrl && url.trim() === initialUrl
+          ? { restoreProjectId }
+          : {}),
         ...(changedAudio ? { confirmChangedAudio: changedAudio } : {}),
       });
       if (cancelled.current) return;
@@ -87,6 +92,7 @@ export function YouTubeSource({
       setFailed(true);
       setMessage("Could not open the song. Try again.");
     } finally {
+      if (cancelled.current) setMessage("Import cancelled.");
       submitting.current = false;
       setBusy(false);
     }
@@ -174,8 +180,7 @@ export function YouTubeSource({
           onCancel={() => {
             if (cancelled.current) return;
             cancelled.current = true;
-            setBusy(false);
-            setMessage("Import cancelled.");
+            setMessage("Cancelling import…");
             void api.youtube.perform({ type: "cancel_song" }).catch(() => undefined);
           }}
         />

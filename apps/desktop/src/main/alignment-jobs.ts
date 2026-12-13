@@ -65,6 +65,17 @@ const jobSchema = z.strictObject({
     .max(4),
 });
 type Job = z.infer<typeof jobSchema>;
+function publishedAlignment(project: ProjectContract, job: Job) {
+  return project.lyricsAlignments.find(
+    (item) =>
+      item.id === `alignment_${job.key.slice(7)}` &&
+      item.lyricsDocumentId === job.recipe.lyricsDocumentId &&
+      item.analysisRevisionId === job.recipe.analysisRevisionId &&
+      item.provenance?.recipeHash === job.key &&
+      hash(item.provenance.recipe) === job.key,
+  );
+}
+
 type Options = {
   stateRoot: string;
   modelStore: ModelStore;
@@ -288,12 +299,7 @@ export async function openAlignmentJobs(options: Options) {
         )
           throw new Error("Alignment Job is not runnable");
         const snapshot = await dependencies.library.getSnapshot(current.recipe.projectId);
-        const published = snapshot?.project.lyricsAlignments.find(
-          (item) =>
-            item.id === `alignment_${current.key.slice(7)}` &&
-            item.provenance?.recipeHash === current.key &&
-            hash(item.provenance.recipe) === current.key,
-        );
+        const published = snapshot && publishedAlignment(snapshot.project, current);
         if (published) {
           const completed = {
             ...current,
@@ -569,17 +575,26 @@ export async function openAlignmentJobs(options: Options) {
         }
         const key = hash(recipe);
         const existing = jobs.find((job) => job.key === key);
-        if (existing) return structuredClone(existing);
-        if (jobs.length >= 1000) throw new Error("Alignment Job limit reached");
+        // A rollback can keep every recipe input but remove the published result.
+        if (
+          existing &&
+          (existing.state !== "succeeded" ||
+            (existing.alignmentId &&
+              publishedAlignment(project, existing)?.id === existing.alignmentId))
+        )
+          return structuredClone(existing);
+        if (!existing && jobs.length >= 1000) throw new Error("Alignment Job limit reached");
         const reasons = await blockedReasons(recipe);
         const job = jobSchema.parse({
-          id: `alignment_job_${randomUUID().replaceAll("-", "")}`,
+          id: existing?.id ?? `alignment_job_${randomUUID().replaceAll("-", "")}`,
           key,
           recipe,
           state: reasons.length === 0 ? "queued" : "blocked",
           blockedReasons: reasons,
         });
-        await persist([...jobs, job]);
+        await persist(
+          existing ? jobs.map((item) => (item.id === existing.id ? job : item)) : [...jobs, job],
+        );
         return structuredClone(job);
       });
     },

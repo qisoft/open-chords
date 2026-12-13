@@ -1006,3 +1006,22 @@ it("does not fence untimed subtitle words between consecutive cues", () => {
     [],
   );
 });
+
+it("requeues a matching recipe after rollback removes its published alignment", async () => {
+  const { original, job, jobs, request, library, output, options } = await runnableJob();
+  const before = (await library.getSnapshot(original.id))!;
+  const completed = await jobs.run(job.id, { library, worker: async () => output });
+  const after = (await library.getSnapshot(original.id))!;
+  expect(await jobs.request({ ...request, project: after.project })).toEqual(completed);
+  await library.rollbackProject(original.id, before.projectRevisionId, after.projectRevisionId);
+  const restored = (await library.getSnapshot(original.id))!;
+  const recovered = await openAlignmentJobs(options);
+  const next = await recovered.request({ ...request, project: restored.project });
+  expect(next).toEqual(job);
+  expect(await recovered.list(original.id)).toEqual([job]);
+  const result = await recovered.run(next.id, { library, worker: async () => output });
+  expect(result).toMatchObject({ state: "succeeded", alignmentId: completed.alignmentId });
+  expect((await library.getSnapshot(original.id))!.project.lyricsAlignments).toEqual(
+    after.project.lyricsAlignments,
+  );
+});

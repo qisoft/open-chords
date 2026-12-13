@@ -225,3 +225,29 @@ it("protects a manually moved line from cached word marks across undo and redo",
     expect(result.lines[0]!.startSample).toBe(position === originalPosition ? 1 : 800);
   }
 });
+
+it("propagates a manual boundary through conflicting automatic neighbors", () => {
+  const content = buildWorkspaceContent(fixture());
+  const line = content.lines[0]!;
+  content.lines = [0, 1, 2].map((n) => ({
+    ...line,
+    id: String(n),
+    startSample: n * 300,
+    endSample: (n + 1) * 300,
+    previewEligible: n < 2,
+  }));
+  const playback = withCorrectedWords(
+    content,
+    [
+      [100, 200, 400],
+      [400, 510, 700],
+      [700, 810, 900],
+    ],
+    100,
+  );
+  expect(playback.lines.map((l) => [l.startSample, l.endSample])).toEqual([
+    [0, 300],
+    [300, 600],
+    [600, 900],
+  ]);
+});

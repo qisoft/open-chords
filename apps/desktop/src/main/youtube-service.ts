@@ -34,6 +34,7 @@ type YouTubeServiceOptions = {
     signal: AbortSignal,
     saveOffline: boolean,
     confirmChangedAudio?: string,
+    restoreProjectId?: string,
   ) => Promise<{ projectId?: string; songMessage?: string; changedAudio?: string }>;
   openImportLog?: () => Promise<void>;
   openExternal?: (url: string) => Promise<void>;
@@ -167,6 +168,7 @@ export class YouTubeService {
               songController.signal,
               action.saveOffline ?? false,
               action.confirmChangedAudio,
+              action.restoreProjectId,
             );
             songController.signal.throwIfAborted();
           }
@@ -230,7 +232,9 @@ export class YouTubeService {
           const latest = source.metadataObservations.at(-1);
           return {
             id: source.id,
-            snapshots: source.snapshots.map(({ id, durationSamples }) => ({ id, durationSamples })),
+            snapshots: source.snapshots
+              .slice(-1000)
+              .map(({ id, durationSamples }) => ({ id, durationSamples })),
             videoId: source.identity.videoId,
             title: latest?.title,
             uploader: latest?.uploader,

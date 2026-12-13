@@ -16,7 +16,11 @@ import {
   type AcquisitionJob,
 } from "./acquisition-jobs.ts";
 import { acquisitionProofFailureChain } from "./acquisition-proof-diagnostics.ts";
-import { ACQUISITION_PROOF_MEDIA, oversizedDurationFixture } from "./acquisition-proof-fixture.ts";
+import {
+  ACQUISITION_PROOF_MEDIA,
+  oversizedDurationFixture,
+  proofMediaResponse,
+} from "./acquisition-proof-fixture.ts";
 import { openContainedAcquisitionAttempt } from "./acquisition-runtime.ts";
 import { EXPECTED_CONTAINMENT_MANIFEST_SHA256 } from "./containment-build-metadata.ts";
 import { LocalMediaService } from "./local-media.ts";
@@ -223,38 +227,19 @@ async function runAcquisitionProof(reportStage: (stage: AcquisitionProofStage) =
             headers: { "content-type": "application/json" },
           });
         if (url.pathname === "/videoplayback") {
-          const range = /^bytes=(\d+)-(\d+)$/.exec(headers.range ?? "");
-          if (!range || Number(range[2]) - Number(range[1]) >= 1024 * 1024)
-            return new Response(null, { status: 403 });
-        }
-        if (url.pathname === "/videoplayback" && stallMedia)
-          return new Response(
-            new ReadableStream<Uint8Array>({
-              start(controller) {
-                controller.enqueue(ACQUISITION_PROOF_MEDIA.subarray(0, 1024));
-              },
-              pull() {
-                mediaRequested();
-                return new Promise<void>(() => undefined);
-              },
-              cancel() {
-                streamCancelled = true;
-              },
-            }),
-            {
-              headers: {
-                "content-type": "video/mp4",
-                "content-length": String(ACQUISITION_PROOF_MEDIA.length),
-              },
-            },
+          return proofMediaResponse(
+            responseMedia,
+            headers.range,
+            stallMedia
+              ? {
+                  requested: () => mediaRequested(),
+                  cancelled: () => {
+                    streamCancelled = true;
+                  },
+                }
+              : undefined,
           );
-        if (url.pathname === "/videoplayback")
-          return new Response(new Uint8Array(responseMedia), {
-            headers: {
-              "content-type": "video/mp4",
-              "content-length": String(responseMedia.length),
-            },
-          });
+        }
         return new Response("var placeholder = 1;", {
           headers: { "content-type": "text/javascript" },
         });

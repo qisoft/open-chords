@@ -109,6 +109,25 @@ export type AcquisitionJobsOptions = {
   now?: () => Date;
 };
 const Catalog = z.strictObject({ version: z.literal(1), jobs: z.array(JobSchema).max(1000) });
+// Only the Source Snapshot catalog is permanent. Keep enough history for the
+// diagnostics panel and reserve space for a running Job and its terminal fields.
+function compactHistory(jobs: AcquisitionJob[]) {
+  const essential = jobs.filter((job) => job.state !== "succeeded");
+  let remainingBytes =
+    1024 * 1024 - 4096 - Buffer.byteLength(canonicalSerialize({ version: 1, jobs: essential }));
+  let remainingSlots = Math.min(100, 999 - essential.length);
+  const recent = new Set<AcquisitionJob>();
+  for (let i = jobs.length - 1; i >= 0 && remainingSlots > 0; i--) {
+    const job = jobs[i]!;
+    if (job.state !== "succeeded") continue;
+    remainingBytes -= Buffer.byteLength(canonicalSerialize(job)) + 1;
+    if (remainingBytes < 0) break;
+    recent.add(job);
+    remainingSlots--;
+  }
+  return jobs.filter((job) => job.state !== "succeeded" || recent.has(job));
+}
+
 const Journal = z.strictObject({ decoderId: z.string().uuid() });
 
 export class AcquisitionJobsOpenError extends Error {
@@ -220,7 +239,7 @@ export class AcquisitionJobs {
     );
   }
   async #expire() {
-    const retained = this.#retained();
+    const retained = compactHistory(this.#retained());
     if (retained.length === this.#jobs.length) return;
     await this.#persist(retained);
     this.#jobs = retained;
@@ -284,6 +303,7 @@ export class AcquisitionJobs {
           ),
         });
       });
+    this.#jobs = compactHistory(this.#jobs);
     await this.#persist(this.#jobs);
   }
   async start(
@@ -591,7 +611,7 @@ export class AcquisitionJobs {
           },
         ],
       });
-      const jobs = this.#jobs.map((item) => (item.id === job.id ? terminal : item));
+      const jobs = compactHistory(this.#jobs.map((item) => (item.id === job.id ? terminal : item)));
       await this.#persist(jobs);
       this.#jobs = jobs;
       return structuredClone(terminal);

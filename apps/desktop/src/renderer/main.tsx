@@ -35,10 +35,23 @@ function App() {
   const [error, setError] = useState<string | null>(null);
   const [page, setPage] = useState<"library" | "add" | "player">("library");
   const [analyzing, setAnalyzing] = useState(false);
-  const openSong = async (id: string, message?: string) => {
+  const draftOpen = useRef(false);
+  const [pendingSong, setPendingSong] = useState<{
+    id: string;
+    message: string | undefined;
+  } | null>(null);
+  const switchSong = async (id: string, message?: string) => {
+    setPendingSong(null);
     setError(message ?? null);
     setPage("player");
     await projectStore?.open(id);
+  };
+  const openSong = async (id: string, message?: string) => {
+    if (draftOpen.current) {
+      setPendingSong({ id, message });
+      return;
+    }
+    await switchSong(id, message);
   };
   const archiveImport = useArchiveImport(api, openSong);
   const analysisEpoch = useRef(0);
@@ -162,7 +175,27 @@ function App() {
     return (
       <>
         {error && <p role="alert">{error}</p>}
+        {pendingSong && (
+          <dialog
+            aria-label="Discard chord draft?"
+            ref={(node) => {
+              if (node && !node.open) node.showModal();
+            }}
+            onCancel={() => setPendingSong(null)}
+          >
+            <h2>Open another project?</h2>
+            <p>
+              Opening it will discard the current chord draft. The other project is saved in your
+              library.
+            </p>
+            <button onClick={() => setPendingSong(null)}>Keep editing</button>
+            <button onClick={() => void switchSong(pendingSong.id, pendingSong.message)}>
+              Discard changes and open
+            </button>
+          </dialog>
+        )}
         <ProjectWorkspace
+          draftOpen={draftOpen}
           api={api}
           key={committed.snapshot.project.id}
           libraryTools={

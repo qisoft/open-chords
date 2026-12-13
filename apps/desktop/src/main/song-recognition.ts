@@ -4,9 +4,9 @@ import { join } from "node:path";
 import { AnalysisRecipeSchema, canonicalSerialize } from "@open-chords/domain";
 
 import type { AcquisitionRuntimeOptions } from "./acquisition-runtime.ts";
+import { cleanupJournaledWorkspace, prepareAlignmentWorkspace } from "./alignment-worker.ts";
 import { createSidecarContainedAnalyzer, LocalAnalysisService } from "./local-analysis.ts";
 import type { LocalMediaService } from "./local-media.ts";
-import { preparePackagedWorkspace } from "./packaged-sidecar-proof-workspace.ts";
 import type { ProjectLibrary } from "./project-library.ts";
 import { verifyContainmentRuntime } from "./sidecar-containment-integrity.ts";
 import { createNativeContainmentLauncher } from "./sidecar-containment-launcher.ts";
@@ -65,8 +65,15 @@ export async function recognizeChords(
     runtime.bridgePath,
   );
   verifyPackagedSidecarRuntime(runtime.runtimeRoot, runtime.runtimeManifestHash);
-  const prepared = preparePackagedWorkspace(platform, containment.helperPath, runtime.runtimeRoot);
+  options.signal.throwIfAborted();
+  const allocation = await prepareAlignmentWorkspace(
+    options.stateRoot,
+    platform,
+    containment.helperPath,
+    runtime.runtimeRoot,
+  );
   try {
+    const { prepared } = allocation;
     const installed = verifyPackagedSidecarRuntime(
       prepared.runtimeRoot,
       runtime.runtimeManifestHash,
@@ -104,6 +111,6 @@ export async function recognizeChords(
       await review?.(result.job.publishedAnalysisRevisionId);
     return result.job.state === "succeeded";
   } finally {
-    prepared.cleanup();
+    await cleanupJournaledWorkspace(allocation);
   }
 }

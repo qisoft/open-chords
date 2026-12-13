@@ -54,6 +54,7 @@ import {
 } from "./renderer-security.ts";
 import { createDesktopWindow, hardenWebContents } from "./shell.ts";
 import { EXPECTED_SIDECAR_MANIFEST_SHA256 } from "./sidecar-build-metadata.ts";
+import { songComparison } from "./song-comparison.ts";
 import { recognizeChords } from "./song-recognition.ts";
 import { presentDesktopWindow } from "./window-lifecycle.ts";
 import { createYouTubeImportLog } from "./youtube-import-log.ts";
@@ -345,31 +346,12 @@ if (
               id,
               localMedia,
               async (revisionId) => {
-                const current = await projectLibrary.getSnapshot(id);
-                if (!current || current.project.activeView?.analysisRevisionId === revisionId)
-                  return;
-                const describe = (key: string | undefined) => {
-                  const events =
-                    current.project.analysisRevisions.find((item) => item.id === key)?.timeline
-                      .chordEvents ?? [];
-                  return (
-                    events.length +
-                    " chord events. First changes at " +
-                    events
-                      .slice(1, 5)
-                      .map((e) => (e.startSample / current.project.sampleRate).toFixed(1) + "s")
-                      .join(", ")
-                  );
-                };
+                const current = await projectLibrary.readProject(id);
+                if (current.envelope.payload.activeView?.analysisRevisionId === revisionId) return;
                 signal.throwIfAborted();
                 const choice = await dialog.showMessageBox(getOrCreateWindow(), {
                   message: "Use the new chord analysis?",
-                  detail:
-                    "Current · " +
-                    describe(current.project.activeView?.analysisRevisionId) +
-                    "\nNew · " +
-                    describe(revisionId) +
-                    "\nBoth versions are saved. Switching may require reviewing your practice loop.",
+                  detail: songComparison(current, revisionId),
                   buttons: ["Keep current", "Use new analysis"],
                   defaultId: 0,
                   cancelId: 0,
@@ -385,7 +367,14 @@ if (
               },
             ).catch(() => false);
           },
-          openSong: async (url, onStage, signal, saveOffline, confirmChangedAudio) => {
+          openSong: async (
+            url,
+            onStage,
+            signal,
+            saveOffline,
+            confirmChangedAudio,
+            restoreProjectId,
+          ) => {
             importLog.trace(
               `import_started platform=${process.platform} arch=${process.arch} policy=${EXPECTED_ACQUISITION_POLICY_SHA256}`,
             );
@@ -402,6 +391,7 @@ if (
                   media: localMedia,
                   saveOffline,
                   ...(confirmChangedAudio ? { confirmChangedAudio } : {}),
+                  ...(restoreProjectId ? { restoreProjectId } : {}),
                 },
                 url,
               );

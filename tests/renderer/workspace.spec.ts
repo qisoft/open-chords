@@ -285,6 +285,9 @@ test("an external committed revision invalidates an open draft even after draft 
     await expect(cancel).toBeFocused();
     await expect(cancel).toBeInViewport({ ratio: 1 });
     await expect(editor.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
+    await page.getByRole("button", { name: "Song player", exact: true }).click();
+    await page.getByRole("button", { name: "Keep editing", exact: true }).click();
+    await expect(editor).toBeVisible();
     await editor.getByRole("button", { name: "Reset draft", exact: true }).click();
     await expect(staleAlert).toBeVisible();
     await editor.getByRole("button", { name: "Cancel", exact: true }).click();

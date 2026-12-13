@@ -36,13 +36,6 @@ export function withCorrectedWords(
     if (!line.previewEligible || row.length !== line.tokens.length + 1) return line;
     const startSample = row[0]!,
       endSample = row.at(-1)!;
-    const prev = content.lines[i - 1],
-      next = content.lines[i + 1];
-    if (
-      (prev && !prev.previewEligible && prev.endSample !== null && startSample < prev.endSample) ||
-      (next && !next.previewEligible && next.startSample !== null && endSample > next.startSample)
-    )
-      return line;
     return {
       ...line,
       startSample,
@@ -56,6 +49,22 @@ export function withCorrectedWords(
       })),
     };
   });
+  // A fallback to supplied timing can invalidate the preceding correction too.
+  // Revisit that boundary until every surviving correction fits its neighbors.
+  for (let i = 1; i < lines.length;) {
+    const left = lines[i - 1]!,
+      right = lines[i]!;
+    if (
+      left.endSample !== null &&
+      right.startSample !== null &&
+      left.endSample > right.startSample &&
+      (left !== content.lines[i - 1] || right !== content.lines[i])
+    ) {
+      lines[i - 1] = content.lines[i - 1]!;
+      lines[i] = content.lines[i]!;
+      i = Math.max(1, i - 1);
+    } else i++;
+  }
   return { ...content, lines };
 }
 

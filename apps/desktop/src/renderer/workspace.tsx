@@ -65,6 +65,7 @@ import {
 import { YouTubeSource } from "./youtube-source.tsx";
 
 export function ProjectWorkspace({
+  draftOpen,
   api,
   libraryTools,
   onLibrary,
@@ -72,6 +73,7 @@ export function ProjectWorkspace({
   snapshot,
 }: {
   api: OpenChordsDesktopApi;
+  draftOpen: { current: boolean };
   libraryTools?: ReactNode;
   snapshot: ProjectSnapshotResponse;
   onLibrary: () => void;
@@ -100,11 +102,16 @@ export function ProjectWorkspace({
   const practice = useMemo(() => getPracticeState(snapshot.project), [snapshot.project]);
   const loop = useMemo(() => resolvePracticeLoop(snapshot.project), [snapshot.project]);
   const loopRegionId = practice.loop?.firstBarId ?? null;
-  const [draftOpen, setDraftOpen] = useState(false);
+  const setDraftOpen = useCallback(
+    (value: boolean) => {
+      draftOpen.current = value;
+    },
+    [draftOpen],
+  );
   const [timingOpen, setTimingOpen] = useState(false);
   const [leaving, setLeaving] = useState<"library" | "player" | null>(null);
   const leaveEditor = (target: "library" | "player") => {
-    if (draftOpen && !leaving) {
+    if (draftOpen.current && !leaving) {
       setLeaving(target);
       return;
     }
@@ -428,7 +435,7 @@ export function ProjectWorkspace({
                 snapshot={snapshot}
                 clock={readyPlayback ? clock : null}
                 audio={audioRef}
-                lines={timing.playback.lines}
+                lines={content.lines}
               />
             )
           }
@@ -438,6 +445,7 @@ export function ProjectWorkspace({
             <YouTubeSource
               api={api}
               initialUrl={playback?.type === "media.source_unavailable" ? sourceUrl : ""}
+              restoreProjectId={snapshot.project.id}
               onOpenSong={onOpenSong}
             />
           }
@@ -496,6 +504,14 @@ export function ProjectWorkspace({
                 <div>
                   {libraryTools}
                   <ModelPacks api={api} />
+                  {playback?.type === "media.source_unavailable" && sourceUrl && (
+                    <YouTubeSource
+                      api={api}
+                      initialUrl={sourceUrl}
+                      restoreProjectId={snapshot.project.id}
+                      onOpenSong={onOpenSong}
+                    />
+                  )}
                 </div>
               </details>
             ) : (

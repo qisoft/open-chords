@@ -62,14 +62,19 @@ export class YouTubeMetadata {
     this.#unsubscribe();
   }
 
-  async observe(input: string) {
+  async observe(input: string, operation?: AbortSignal) {
+    operation?.throwIfAborted();
     if (this.#closed) throw new Error("YouTube metadata is unavailable");
     const source = canonicalYouTubeSource(input);
     this.cancel();
     if (this.#network.offline) throw new Error("Offline Mode is enabled");
     const controller = new AbortController();
     this.#controller = controller;
-    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]);
+    const signal = AbortSignal.any([
+      controller.signal,
+      AbortSignal.timeout(15_000),
+      ...(operation ? [operation] : []),
+    ]);
     const url = new URL("https://www.youtube.com/oembed");
     url.searchParams.set("url", source.canonicalUrl);
     url.searchParams.set("format", "json");

@@ -15,6 +15,12 @@ function runtimeNoticeFolders(platform: string) {
     ["Analysis sidecar", `${root}/open-chords-analysis/licenses/`],
     ["Alignment runtime", `${root}/open-chords-alignment/notices/`],
     ["Acquisition runtime", `${root}/open-chords-acquisition/notices/`],
+    [
+      "Fusion karaoke runtime",
+      platform === "darwin"
+        ? `${root}/open-chords-fusion/`
+        : "resources/fusion/engine.tgz (extract to inspect)",
+    ],
   ] as const;
 }
 
@@ -36,6 +42,8 @@ export function renderNoticesReadme(platform: string): string {
     "",
     "Notices of the bundled native runtimes, relative to the extracted download:",
     ...runtimeNoticeFolders(platform).map(([runtime, folder]) => `  ${runtime}: ${folder}`),
+    "    See kara/LICENSE and kara/NOTICE for Echora, py/ for Python and",
+    "    deps/ for the installed packages and their .dist-info license files.",
     "",
   ].join("\n");
 }

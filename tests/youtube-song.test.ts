@@ -15,6 +15,8 @@ import { LocalMediaService } from "../apps/desktop/src/main/local-media.ts";
 import { openNetworkMode } from "../apps/desktop/src/main/network-mode.ts";
 import { openOfflineMediaCache } from "../apps/desktop/src/main/offline-media-cache.ts";
 import { openProjectLibrary } from "../apps/desktop/src/main/project-library.ts";
+import { SongRecording } from "../apps/desktop/src/main/song-recording.ts";
+import { createYouTubeImportLog } from "../apps/desktop/src/main/youtube-import-log.ts";
 import { YouTubeService } from "../apps/desktop/src/main/youtube-service.ts";
 import { openYouTubeSong } from "../apps/desktop/src/main/youtube-song.ts";
 import { YouTubeMetadata } from "../apps/desktop/src/main/youtube-source.ts";
@@ -237,4 +239,122 @@ it("requires confirmation bound to changed PCM, preserves the first project and 
     await fresh.dispose();
     await close();
   }
+});
+
+it("restores an imported, non-default project to its original Snapshot without creating another project", async () => {
+  const { options, createMedia, close, start } = await fixture();
+  const fresh = createMedia();
+  try {
+    const first = await openYouTubeSong(options, url);
+    const imported = await options.library.readProject(first.projectId!);
+    const projectId = "project_archived_variant";
+    imported.envelope.payload.id = projectId;
+    const saved = await options.library.createProject(imported);
+    const wrongUrl = await openYouTubeSong(
+      { ...options, media: fresh, restoreProjectId: projectId },
+      "https://youtu.be/BBBBBBBBBBB",
+    );
+    expect(wrongUrl.projectId).toBeUndefined();
+    expect(start).toHaveBeenCalledTimes(1);
+    const result = await openYouTubeSong(
+      { ...options, media: fresh, restoreProjectId: projectId },
+      url,
+    );
+    expect(result.projectId).toBe(projectId);
+    expect((await options.library.readProject(projectId)).projectRevisionId).toBe(
+      saved.projectRevisionId,
+    );
+    expect((await fresh.openPlayback({ projectId, generationId: "generation_fixture" })).kind).toBe(
+      "ready",
+    );
+    expect(start).toHaveBeenCalledTimes(2);
+  } finally {
+    await fresh.dispose();
+    await close();
+  }
+});
+
+it("cancels the metadata request with the song operation", async () => {
+  const { options, controller, close } = await fixture();
+  const started = Promise.withResolvers<void>();
+  const network = await openNetworkMode(options.stateRoot);
+  const metadata = new YouTubeMetadata({
+    network,
+    fetch: async (_url, init) =>
+      new Promise<Response>((_, reject) => {
+        init!.signal!.addEventListener("abort", () => reject(new Error("cancelled")), {
+          once: true,
+        });
+        started.resolve();
+      }),
+  });
+  try {
+    const pending = openYouTubeSong({ ...options, metadata }, url);
+    await started.promise;
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+    expect(options.library.listProjects()).toHaveLength(0);
+  } finally {
+    metadata.close();
+    await close();
+  }
+});
+
+it("streams a 24 minute recording beyond the cache limit and keeps it available to existing readers", async () => {
+  const length = 24 * 60 * 48_000 * 2;
+  const pcm = await SongRecording.fromReader(
+    length,
+    async (start, end) => {
+      expect(end - start).toBeLessThanOrEqual(1024 * 1024);
+      return Buffer.alloc(end - start, start === 0 ? 1 : 2);
+    },
+    new AbortController().signal,
+  );
+  const reader = pcm.retain();
+  await pcm.release();
+  try {
+    expect(await reader.read(0, 4)).toEqual(Buffer.alloc(4, 1));
+    expect(await reader.read(length - 4, length)).toEqual(Buffer.alloc(4, 2));
+  } finally {
+    await reader.release();
+  }
+  await expect(reader.read(0, 4)).rejects.toThrow("Invalid recording range");
+});
+
+it("expires old log events even if the same small log is still active", async () => {
+  const root = await mkdtemp(join(tmpdir(), "oc-log-"));
+  const day = 86400000;
+  let now = Date.now() - 8 * day;
+  try {
+    const log = createYouTubeImportLog(root, () => now);
+    log.trace("old");
+    now += 4 * day;
+    log.trace("current");
+    now += 4 * day;
+    const reopened = createYouTubeImportLog(root, () => now);
+    expect(await readFile(reopened.path, "utf8")).toEqual(
+      new Date(now - 4 * day).toISOString() + " current\n",
+    );
+    now += 4 * day;
+    expect(await readFile(reopened.path, "utf8")).toBe("");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it("rejects incomplete or cancelled reads before handing off a short recording", async () => {
+  const controller = new AbortController();
+  await expect(
+    SongRecording.fromReader(4, async () => Buffer.alloc(2), controller.signal),
+  ).rejects.toThrow("Incomplete recording");
+  await expect(
+    SongRecording.fromReader(
+      4,
+      async () => {
+        controller.abort();
+        return Buffer.alloc(4);
+      },
+      controller.signal,
+    ),
+  ).rejects.toMatchObject({ name: "AbortError" });
 });

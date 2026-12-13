@@ -8,6 +8,20 @@ import {
   collectJavaScriptPackages,
   renderJavaScriptPackageNotices,
 } from "../tools/release/javascript-package-notices.ts";
+import { renderNoticesReadme } from "../tools/release/notices.ts";
+
+it.each([
+  [
+    "darwin",
+    "Open Chords.app/Contents/XPCServices/OpenChordsAnalysisService.xpc/Contents/Resources/open-chords-fusion/",
+  ],
+  ["win32", "resources/fusion/engine.tgz"],
+])("points to the shipped Fusion notices on %s", (platform, path) => {
+  const readme = renderNoticesReadme(platform);
+  expect(readme).toContain(path);
+  expect(readme).toContain("kara/LICENSE and kara/NOTICE");
+  expect(readme).toContain(".dist-info");
+});
 
 function writePackage(directory: string, manifest: object, files: Record<string, string>) {
   mkdirSync(directory, { recursive: true });

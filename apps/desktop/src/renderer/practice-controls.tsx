@@ -11,6 +11,7 @@ import {
 } from "@open-chords/domain";
 import { useMemo, useSyncExternalStore } from "react";
 
+import { pianoKeys } from "./piano-keys.ts";
 import type { PlaybackClock } from "./playback-clock.ts";
 import { chordLabel } from "./workspace-timeline.ts";
 
@@ -49,6 +50,7 @@ export function PracticeControls({
     value === null || current?.assertion.state === "abstained"
       ? null
       : chordDiagram(value, practice.instrument);
+  const piano = diagram?.kind === "piano" ? pianoKeys(diagram) : null;
   const first =
     diagram?.kind === "strings" ? Math.max(1, Math.min(...diagram.frets.filter((f) => f >= 0))) : 1;
   const rows =
@@ -170,50 +172,43 @@ export function PracticeControls({
             <svg
               role="img"
               aria-label={`Piano diagram: MIDI notes ${diagram.notes.join(", ")}${diagram.bass === null ? "" : `; bass ${diagram.bass}`}`}
-              viewBox="0 0 336 82"
+              viewBox={"0 0 " + piano!.white.length * 24 + " 82"}
             >
-              {Array.from({ length: 24 }, (_, index) => 48 + index)
-                .filter((note) => ![1, 3, 6, 8, 10].includes(note % 12))
-                .map((note, index) => (
-                  <g key={note}>
-                    <rect
-                      x={index * 24}
-                      y={0}
-                      width={23}
-                      height={60}
-                      fill={diagram.notes.includes(note) ? "var(--color-focus)" : "#f0eee8"}
-                    />
-                    <text
-                      x={index * 24 + 12}
-                      y={77}
-                      textAnchor="middle"
-                      fill="currentColor"
-                      fontSize={9}
-                    >
-                      {["C", "", "D", "", "E", "F", "", "G", "", "A", "", "B"][note % 12]}
-                      {Math.floor(note / 12) - 1}
-                    </text>
-                  </g>
-                ))}
-              {Array.from({ length: 24 }, (_, index) => 48 + index)
-                .filter((note) => [1, 3, 6, 8, 10].includes(note % 12))
-                .map((note) => {
-                  const whitesBefore = Array.from(
-                    { length: note - 48 },
-                    (_, index) => 48 + index,
-                  ).filter((pitch) => ![1, 3, 6, 8, 10].includes(pitch % 12)).length;
-                  return (
-                    <rect
-                      key={note}
-                      x={whitesBefore * 24 - 8}
-                      y={0}
-                      width={15}
-                      height={38}
-                      fill={diagram.notes.includes(note) ? "var(--color-focus)" : "#30333a"}
-                      stroke="#111"
-                    />
-                  );
-                })}
+              {piano!.white.map((note, index) => (
+                <g key={note}>
+                  <rect
+                    x={index * 24}
+                    y={0}
+                    width={23}
+                    height={60}
+                    fill={piano!.notes.includes(note) ? "var(--color-focus)" : "#f0eee8"}
+                  />
+                  <text
+                    x={index * 24 + 12}
+                    y={77}
+                    textAnchor="middle"
+                    fill="currentColor"
+                    fontSize={9}
+                  >
+                    {["C", "", "D", "", "E", "F", "", "G", "", "A", "", "B"][note % 12]}
+                    {Math.floor(note / 12) - 1}
+                  </text>
+                </g>
+              ))}
+              {piano!.black.map((note) => {
+                const whitesBefore = piano!.white.filter((pitch) => pitch < note).length;
+                return (
+                  <rect
+                    key={note}
+                    x={whitesBefore * 24 - 8}
+                    y={0}
+                    width={15}
+                    height={38}
+                    fill={piano!.notes.includes(note) ? "var(--color-focus)" : "#30333a"}
+                    stroke="#111"
+                  />
+                );
+              })}
             </svg>
             <span>
               Notes {diagram.notes.join(" · ")}

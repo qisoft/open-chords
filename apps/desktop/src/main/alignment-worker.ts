@@ -9,7 +9,7 @@ import { AlignmentExecutionError } from "./alignment-failure.ts";
 import type { AlignmentWorker } from "./alignment-jobs.ts";
 import { inspectAlignmentRuntime } from "./alignment-runtime.ts";
 import { readBoundedFile } from "./bounded-file.ts";
-import { CpuWorkCleanupFailure } from "./cpu-work.ts";
+import { blockCpuWorkAfterIncompleteCleanup, CpuWorkCleanupFailure } from "./cpu-work.ts";
 import { syncDirectory } from "./filesystem-durability.ts";
 import type { LocalMediaService } from "./local-media.ts";
 import type { ModelStore } from "./model-store.ts";
@@ -216,7 +216,7 @@ export function createContainedAlignmentWorker(options: Options): AlignmentWorke
   };
 }
 
-/** Both lyric engines use the same recoverable native workspace namespace. */
+/** Song recognition and both lyric engines share this recoverable workspace namespace. */
 export async function prepareAlignmentWorkspace(
   stateRoot: string,
   platform: "darwin" | "win32",
@@ -247,10 +247,24 @@ export async function cleanupAlignment(
   if (!reaped) throw new CpuWorkCleanupFailure();
   try {
     await client?.dispose();
+  } catch {
+    throw new CpuWorkCleanupFailure();
+  }
+  await cleanupJournaledWorkspace({ prepared, marker, journal });
+}
+
+export async function cleanupJournaledWorkspace({
+  prepared,
+  marker,
+  journal,
+}: Awaited<ReturnType<typeof prepareAlignmentWorkspace>>) {
+  try {
     prepared.cleanup();
     await rm(marker);
     await syncDirectory(journal);
   } catch {
+    // The song workspace can outlive the analyzer's CPU slot.
+    blockCpuWorkAfterIncompleteCleanup();
     throw new CpuWorkCleanupFailure();
   }
 }

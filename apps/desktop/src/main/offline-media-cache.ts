@@ -12,7 +12,7 @@ import { z } from "zod";
 import { readBoundedFile } from "./bounded-file.ts";
 import { syncDirectory } from "./filesystem-durability.ts";
 
-const MAX_ENTRY_BYTES = 128 * 1024 * 1024;
+export const MAX_ENTRY_BYTES = 128 * 1024 * 1024;
 const MAX_ENTRIES = 10_000;
 const Sha256Schema = z.string().regex(/^sha256:[a-f0-9]{64}$/);
 const EntryIdSchema = z.string().regex(/^cache_[a-f0-9]{32}$/);

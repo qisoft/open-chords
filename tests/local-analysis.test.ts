@@ -17,6 +17,7 @@ import {
   parseSidecarSessionResult,
   SidecarSessionError,
 } from "../apps/desktop/src/main/sidecar-session.ts";
+import { songComparison } from "../apps/desktop/src/main/song-comparison.ts";
 
 const temporaryRoots: string[] = [];
 
@@ -185,6 +186,13 @@ describe("LocalAnalysisService", () => {
     expect(afterReviewable?.project.analysisRevisions).toHaveLength(2);
     expect(afterReviewable?.project.activeView?.analysisRevisionId).toBe(firstRevisionId);
     expect(afterReviewable?.project.editLayers).toHaveLength(1);
+    const comparison = songComparison(
+      await library.readProject(created.projectId),
+      reviewable.job.publishedAnalysisRevisionId!,
+    );
+    expect(comparison).toContain("Input contains no measurable musical evidence");
+    expect(comparison).toContain("low confidence");
+    expect(comparison).toContain("fast");
     expect(workspaceNames.size).toBe(2);
     await library.activateSongRevision(
       created.projectId,

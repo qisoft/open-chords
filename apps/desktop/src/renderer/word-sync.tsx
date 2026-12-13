@@ -202,34 +202,21 @@ function TimingPanel({
         transaction: {
           id: "transaction_" + crypto.randomUUID().replaceAll("-", ""),
           parentTransactionId: layer?.transactions[active.editHistoryPosition - 1]?.id ?? null,
-          operations: [
-            {
-              type: "set_lyrics_line_timing",
-              alignmentId,
-              lineId: line.id,
-              timing: {
-                state: "matched",
-                startSample: line.startSample!,
-                endSample: line.endSample!,
-                assertion: { state: "asserted", reasonCodes: ["user_authored"], evidence: [] },
+          operations: line.tokens.map((token, i) => ({
+            type: "set_lyrics_timing" as const,
+            alignmentId,
+            tokenId: token.id,
+            timing: {
+              state: "matched" as const,
+              startSample: marks[i]!,
+              endSample: marks[i + 1]!,
+              assertion: {
+                state: "asserted" as const,
+                reasonCodes: ["user_authored" as const],
+                evidence: [],
               },
             },
-            ...line.tokens.map((token, i) => ({
-              type: "set_lyrics_timing" as const,
-              alignmentId,
-              tokenId: token.id,
-              timing: {
-                state: "matched" as const,
-                startSample: marks[i]!,
-                endSample: marks[i + 1]!,
-                assertion: {
-                  state: "asserted" as const,
-                  reasonCodes: ["user_authored" as const],
-                  evidence: [],
-                },
-              },
-            })),
-          ],
+          })),
         },
       });
       if (response.type === "desktop.error") setMessage(response.message);
@@ -245,11 +232,8 @@ function TimingPanel({
   }
   return (
     <>
-      {line?.corrected && (
-        <p>
-          Corrected timing uses the full recording and isolated vocals. Manual marks override this
-          line.
-        </p>
+      {timingState === "ready" && (
+        <p>Manual recording uses the saved line boundaries so adjacent lines stay intact.</p>
       )}
       <div className="auto-sync">
         <h3>Automatic word timing</h3>

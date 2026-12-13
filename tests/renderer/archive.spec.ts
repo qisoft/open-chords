@@ -85,7 +85,12 @@ test("the export dialog saves a Portable Project Archive and import creates a se
     await expect(
       page.getByRole("checkbox", { name: /Keep imported audio offline/ }),
     ).not.toBeChecked();
+    await page.getByRole("button", { name: "Edit chords", exact: true }).click();
     await page.getByRole("button", { name: "Import Project Archive", exact: true }).click();
+    const guard = page.getByRole("dialog", { name: "Discard chord draft?" });
+    await expect(guard).toBeVisible();
+    await expect(page.locator(".project-identity")).toHaveText("project_golden");
+    await guard.getByRole("button", { name: "Discard changes and open" }).click();
     await expect(
       page.getByText(
         "Imported as a separate Project copy because this Library already has a different history with the same identity.",
