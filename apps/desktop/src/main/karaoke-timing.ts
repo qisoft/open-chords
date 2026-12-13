@@ -343,8 +343,8 @@ export function createKaraokeTiming(
           return undefined;
         },
         () => {
-          if (controller.signal.aborted) jobs.delete(input.key);
-          else job.stage = "failed";
+          // An interrupted attempt also needs an explicit retry after resume.
+          job.stage = "failed";
         },
       );
       return { state: job.stage };

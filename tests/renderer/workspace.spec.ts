@@ -1361,6 +1361,7 @@ test("provider language validation keeps search results available", async () => 
   await library.createProject({ envelope, records: goldenRecords() });
   const application = await launch(stateRoot);
   try {
+    const page = await application.firstWindow();
     await application.evaluate(({ ipcMain }, channel) => {
       ipcMain.removeHandler(channel);
       ipcMain.handle(
@@ -1393,7 +1394,6 @@ test("provider language validation keeps search results available", async () => 
         },
       );
     }, DESKTOP_IPC_CHANNELS.lyricsPerform);
-    const page = await application.firstWindow();
     await page.locator(".song-entry").first().click();
     await page.getByRole("button", { name: "Choose lyrics" }).click();
     await page.getByLabel("Track and artist").fill("Artist Song");

@@ -9,6 +9,8 @@ import { it, expect, vi } from "vitest";
 
 import { ALIGNMENT_PACKS } from "../apps/desktop/src/main/alignment-packs.ts";
 import { openAlignmentService } from "../apps/desktop/src/main/alignment-service.ts";
+import { withCpuWork } from "../apps/desktop/src/main/cpu-work.ts";
+import { FusionStore } from "../apps/desktop/src/main/fusion-store.ts";
 import {
   readEngineResult,
   correctTiming,
@@ -18,6 +20,7 @@ import {
 } from "../apps/desktop/src/main/karaoke-timing.ts";
 import { LocalMediaService } from "../apps/desktop/src/main/local-media.ts";
 import { openModelStore } from "../apps/desktop/src/main/model-store.ts";
+import { openNetworkMode } from "../apps/desktop/src/main/network-mode.ts";
 import { openProjectLibrary } from "../apps/desktop/src/main/project-library.ts";
 import { parseSidecarSessionResult } from "../apps/desktop/src/main/sidecar-session.ts";
 import { withCorrectedWords } from "../apps/desktop/src/renderer/use-karaoke-timing.ts";
@@ -128,51 +131,106 @@ it("rejects oversized worker artifacts in place before reading the audio prior",
   }
 });
 
+async function lifecycle(stateRoot: string) {
+  const library = await openProjectLibrary({ stateRoot });
+  const media = new LocalMediaService({ library, pickFile: async () => null });
+  const modelStore = await openModelStore({
+    stateRoot,
+    packs: [],
+    runtime: ALIGNMENT_PACKS[0]!.runtime,
+  });
+  const project = fixture();
+  const snapshot = JSON.parse(
+    readFileSync(
+      new URL("../packages/testkit/contracts/v1/valid/project-envelope.json", import.meta.url),
+      "utf8",
+    ),
+  );
+  await library.createProject({
+    envelope: { ...snapshot, payload: project },
+    records: goldenRecords(),
+  });
+  const source = Promise.withResolvers<Awaited<ReturnType<typeof media.getAnalysisSource>>>();
+  const pending = Promise.withResolvers<void>();
+  vi.spyOn(media, "getAnalysisSource").mockImplementation(() => {
+    pending.resolve();
+    return source.promise;
+  });
+  const fusion = await FusionStore.open(
+    stateRoot,
+    await openNetworkMode(stateRoot),
+    stateRoot,
+    {
+      platform: process.platform,
+      arch: process.arch,
+      sha: "a".repeat(64),
+      worker: "test",
+      bytes: 1,
+    },
+    [],
+  );
+  if (!fusion) throw Error("Missing test Fusion store");
+  fusion.info.state = "ready";
+  const service = await openAlignmentService({
+    fusion,
+    containment: { root: stateRoot, hash: "a".repeat(64) },
+    stateRoot,
+    packs: [],
+    runtimeManifestHash: "a".repeat(64),
+    library,
+    media,
+    modelStore,
+    worker: async () => {
+      throw Error("unexpected worker");
+    },
+  });
+  const action = {
+    type: "karaoke" as const,
+    projectId: project.id,
+    lyricsDocumentId: project.activeView!.lyricsDocumentId!,
+    alignmentId: project.activeView!.lyricsAlignmentId!,
+    retry: false,
+  };
+  return { service, action, source, pending, fusion };
+}
+it.skipIf(process.platform !== "darwin" && process.platform !== "win32")(
+  "requires explicit retry of queued karaoke work after waking",
+  async () => {
+    const stateRoot = await mkdtemp(join(tmpdir(), "oc-retry-"));
+    try {
+      const { service, action, source, fusion } = await lifecycle(stateRoot);
+      const gate = Promise.withResolvers<void>();
+      const busy = withCpuWork(new AbortController().signal, () => gate.promise);
+      try {
+        source.resolve({ canonicalAudioFingerprint: "audio", sourceSnapshotId: "source" });
+        await expect(service.perform(action)).resolves.toMatchObject({
+          karaoke: { state: "queued" },
+        });
+        await service.setSuspended(true);
+        await service.setSuspended(false);
+        await expect(service.perform(action)).resolves.toMatchObject({
+          karaoke: { state: "failed" },
+        });
+        await expect(service.perform({ ...action, retry: true })).resolves.toMatchObject({
+          karaoke: { state: "queued" },
+        });
+      } finally {
+        await service.dispose();
+        gate.resolve();
+        await busy;
+        await fusion.close();
+      }
+    } finally {
+      await rm(stateRoot, { recursive: true, force: true });
+    }
+  },
+);
+
 it.each(["sleep", "dispose"])("invalidates pending karaoke lookups across %s", async (mode) => {
   const stateRoot = await mkdtemp(join(tmpdir(), "oc-lifecycle-"));
   try {
-    const library = await openProjectLibrary({ stateRoot });
-    const media = new LocalMediaService({ library, pickFile: async () => null });
-    const modelStore = await openModelStore({
-      stateRoot,
-      packs: [],
-      runtime: ALIGNMENT_PACKS[0]!.runtime,
-    });
-    const project = fixture();
-    const snapshot = JSON.parse(
-      readFileSync(
-        new URL("../packages/testkit/contracts/v1/valid/project-envelope.json", import.meta.url),
-        "utf8",
-      ),
-    );
-    await library.createProject({
-      envelope: { ...snapshot, payload: project },
-      records: goldenRecords(),
-    });
-    const source = Promise.withResolvers<Awaited<ReturnType<typeof media.getAnalysisSource>>>();
-    const pending = Promise.withResolvers<void>();
-    vi.spyOn(media, "getAnalysisSource").mockImplementation(() => {
-      pending.resolve();
-      return source.promise;
-    });
-    const service = await openAlignmentService({
-      stateRoot,
-      packs: [],
-      runtimeManifestHash: "a".repeat(64),
-      library,
-      media,
-      modelStore,
-      worker: async () => {
-        throw Error("unexpected worker");
-      },
-    });
-    const request = service.perform({
-      type: "karaoke",
-      projectId: project.id,
-      lyricsDocumentId: project.activeView!.lyricsDocumentId!,
-      alignmentId: project.activeView!.lyricsAlignmentId!,
-      retry: false,
-    });
+    const { service, action, source, pending, fusion } = await lifecycle(stateRoot);
+    const request = service.perform(action);
     await pending.promise;
     if (mode === "dispose") await service.dispose();
     else {
@@ -182,11 +240,11 @@ it.each(["sleep", "dispose"])("invalidates pending karaoke lookups across %s", a
     source.resolve({ canonicalAudioFingerprint: "audio", sourceSnapshotId: "source" });
     await expect(request).rejects.toMatchObject({ code: "busy" });
     if (mode !== "dispose") await service.dispose();
+    await fusion.close();
   } finally {
     await rm(stateRoot, { recursive: true, force: true });
   }
 });
-
 it("protects a manually moved line from cached word marks across undo and redo", () => {
   const p = fixture();
   const active = p.activeView!;
