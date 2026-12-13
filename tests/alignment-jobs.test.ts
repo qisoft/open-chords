@@ -970,6 +970,7 @@ it("keeps exact requests blocked and lyrics untimed when the required pack is ab
 });
 
 it("selects an alignment pack for undetermined lyrics without overriding known languages", () => {
+  expect(alignmentLanguage({ language: "und", text: "[Intro]\rHello\r[Outro]" })).toBe("en");
   expect(alignmentLanguage({ language: "und", text: "A line in English" })).toBe("en");
   expect(alignmentLanguage({ language: "und", text: "\u041d\u043e\u0447\u044c" })).toBe("ru");
   expect(alignmentLanguage({ language: "en-US", text: "one" })).toBe("en");

@@ -82,7 +82,7 @@ export function alignmentLanguage(document: Pick<LyricsDocument, "language" | "t
   const language = document.language.split("-")[0];
   if (language !== "und") return language;
   const lyrics = document.text
-    .split("\n")
+    .split(/\r\n|\r|\n/)
     .filter((line) => !isLyricAnnotation(line))
     .join("\n");
   const letters = lyrics.match(/\p{L}/gu)?.length ?? 0;

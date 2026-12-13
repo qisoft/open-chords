@@ -43,9 +43,7 @@ export async function readAcquiredSources(root: string) {
     throw error;
   }
   const sources: z.infer<typeof SourceRecordSchema>[] = [];
-  let inspected = 0;
   for await (const entry of await opendir(folder)) {
-    if (++inspected > 1000) break;
     if (!entry.isDirectory() || !/^snapshot_[a-f0-9]{64}$/u.test(entry.name)) continue;
     try {
       const manifest = Manifest.parse(
@@ -59,6 +57,9 @@ export async function readAcquiredSources(root: string) {
       if (
         !snapshot ||
         manifest.source.snapshots.length !== 1 ||
+        manifest.source.metadataObservations.length !== 0 ||
+        manifest.source.locators.length !== 0 ||
+        snapshot.metadataObservationIds.length !== 0 ||
         snapshot.id !== entry.name ||
         snapshotId(snapshot) !== snapshot.id ||
         manifest.source.identity.kind !== "youtube" ||

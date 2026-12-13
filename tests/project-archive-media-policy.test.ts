@@ -1,11 +1,13 @@
 import { readFileSync } from "node:fs";
-import { mkdtemp, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { ProjectEnvelopeSchema } from "@open-chords/contracts";
+import { monoPcmWav } from "@open-chords/testkit/media";
 import { afterEach, describe, expect, it } from "vitest";
 
+import { LocalMediaService } from "../apps/desktop/src/main/local-media.ts";
 import {
   OfflineMediaBlockedError,
   openOfflineMediaCache,
@@ -126,7 +128,7 @@ describe("Offline Media Cache adoption from archives", () => {
     ]);
   });
 
-  it("verifies full-range media against the Library's retained Snapshot fingerprint", async () => {
+  it("requires evidence beyond a previously imported full-range Snapshot", async () => {
     const { cache, importFile } = await harness("oc-media-known-full-");
     const bytes = Buffer.alloc(96_000, 7);
     const document = fullRangeDocument(bytes);
@@ -137,10 +139,113 @@ describe("Offline Media Cache adoption from archives", () => {
       state: "imported",
     });
     expect(await importFile("media.ocarchive", withMedia(document, bytes), true)).toMatchObject({
-      offlineMedia: { state: "cached", verification: "snapshot_fingerprint" },
+      offlineMedia: { state: "cached", verification: "archive_attested" },
       state: "already_present",
     });
-    expect(await cache.list()).toMatchObject([{ verification: "snapshot_fingerprint" }]);
+    expect(await cache.list()).toMatchObject([{ verification: "archive_attested" }]);
+  });
+
+  it("does not promote repeat local archives until a matching file is independently verified", async () => {
+    const { cache, importFile, stateRoot, library } = await harness("oc-media-repeat-");
+    const wav = monoPcmWav(Array(48000).fill(3));
+    const bytes = wav.subarray(44);
+    const document = fullRangeDocument(bytes);
+    const source = document.records.sources[0]!;
+    source.identity = { kind: "local_file", fingerprint: sha256(wav) };
+    const snapshot = source.snapshots[0]!;
+    snapshot.byteFingerprint = sha256(wav);
+    source.snapshots.unshift({
+      ...snapshot,
+      id: "snapshot_short",
+      durationSamples: 100,
+      canonicalAudioFingerprint: sha256("different"),
+    });
+    const archive = withMedia(document, bytes);
+    for (const state of ["imported", "already_present"]) {
+      expect(await importFile("repeat.ocarchive", archive, true)).toMatchObject({
+        state,
+        offlineMedia: { verification: "archive_attested" },
+      });
+    }
+    const projectId = "project_golden";
+    const generationId = "generation_fixture";
+    const path = join(stateRoot, "verified.wav");
+    const destinationPath = join(stateRoot, "staged.wav");
+    const media = new LocalMediaService({
+      library,
+      offlineCache: cache,
+      pickFile: async () => path,
+    });
+    media.activateGeneration(generationId);
+    try {
+      const expectedSource = {
+        sourceSnapshotId: snapshot.id,
+        canonicalAudioFingerprint: sha256(bytes),
+      };
+      expect(await media.getAnalysisSource(projectId)).toEqual(expectedSource);
+      await expect(media.stageAnalysisInput({ projectId, destinationPath })).rejects.toThrow(
+        "Locator is unavailable",
+      );
+      // Simulate a cache label promoted by an older build.
+      await cache.store({
+        bytes,
+        range: (await cache.list())[0]!.range,
+        verification: "snapshot_fingerprint",
+        archiveManifestHash: sha256(archive),
+      });
+      expect(await importFile("repeat.ocarchive", archive, true)).toMatchObject({
+        offlineMedia: { state: "already_cached", verification: "archive_attested" },
+      });
+      expect(await media.openPlayback({ projectId, generationId })).toMatchObject({
+        offlineVerification: "archive_attested",
+      });
+      await expect(media.stageAnalysisInput({ projectId, destinationPath })).rejects.toThrow(
+        "Locator is unavailable",
+      );
+      await writeFile(path, wav);
+      expect(await media.relinkSource({ sourceId: source.id, generationId })).toMatchObject({
+        kind: "relinked",
+      });
+      await expect(
+        media.stageAnalysisInput({
+          projectId,
+          destinationPath,
+          expectedSource: { ...expectedSource, sourceSnapshotId: "snapshot_short" },
+        }),
+      ).rejects.toThrow("Snapshot changed");
+      await rm(path);
+    } finally {
+      await media.dispose();
+    }
+    const reopened = new LocalMediaService({
+      library: await openProjectLibrary({ stateRoot }),
+      offlineCache: cache,
+      pickFile: async () => null,
+    });
+    try {
+      await reopened.stageAnalysisInput({ projectId, destinationPath });
+      expect(await readFile(join(stateRoot, "staged.wav"))).toEqual(wav);
+    } finally {
+      await reopened.dispose();
+    }
+  });
+
+  it("rejects ambiguous project Snapshot identities before creating or staging an analysis job", async () => {
+    const { library, stateRoot } = await harness("oc-media-ambiguous-");
+    const records = goldenRecords();
+    const snapshots = records.sources[0]!.snapshots;
+    snapshots.push({ ...snapshots[0]!, id: "snapshot_second" });
+    await library.createProject({ envelope: envelope(), records });
+    const projectId = "project_golden";
+    const media = new LocalMediaService({ library, pickFile: async () => null });
+    try {
+      await expect(media.getAnalysisSource(projectId)).rejects.toThrow("Snapshot is unavailable");
+      await expect(
+        media.stageAnalysisInput({ projectId, destinationPath: join(stateRoot, "never.wav") }),
+      ).rejects.toThrow("Snapshot is unavailable");
+    } finally {
+      await media.dispose();
+    }
   });
 
   it("keeps an already-present Project import successful when the cache refuses its media", async () => {

@@ -544,19 +544,14 @@ export class LocalMediaService {
     const cached = await this.#offlineCache?.readRange(range);
     signal?.throwIfAborted();
     if (!cached) return null;
-    // Older versions could promote an archive by reopening its URL. Recheck
-    // YouTube trust against the independent acquisition catalog on every load.
-    if (
-      sourceKind === "youtube" &&
-      cached.verification === "snapshot_fingerprint" &&
-      !this.#library.hasAcquiredYouTubeRecording(
-        range.sourceId,
-        range.canonicalAudioFingerprint,
-        range.endSourceSample,
-      )
-    )
-      return { ...cached, verification: "archive_attested" as const };
-    return cached;
+    // The cache label can be stale in either direction. Bind the actual
+    // verified digest to evidence held independently of the archive.
+    const verification: OfflineMediaVerification =
+      cached.sha256 === range.canonicalAudioFingerprint &&
+      this.#library.hasIndependentRecording(range, sourceKind)
+        ? "snapshot_fingerprint"
+        : "archive_attested";
+    return { ...cached, verification };
   }
 
   async #verifiedRecordingFor(
@@ -646,7 +641,7 @@ export class LocalMediaService {
         "Project Source is unavailable for local analysis",
       );
     }
-    const snapshot = source.snapshots[0];
+    const snapshot = projectSnapshot(source, project.records);
     if (snapshot === undefined) {
       throw new LocalMediaCapabilityUnavailableError("Project Source Snapshot is unavailable");
     }
@@ -690,6 +685,7 @@ export class LocalMediaService {
   }
 
   async stageAnalysisInput(input: {
+    expectedSource?: Pick<OfflineMediaRange, "sourceSnapshotId" | "canonicalAudioFingerprint">;
     destinationPath: string;
     signal?: AbortSignal;
     projectId: string;
@@ -701,6 +697,15 @@ export class LocalMediaService {
       signal?.throwIfAborted();
       const range = project.records.projectRange;
       const source = project.records.sources.find(({ id }) => id === range.sourceId);
+      const snapshot = source && projectSnapshot(source, project.records);
+      if (!snapshot)
+        throw new LocalMediaCapabilityUnavailableError("Project Source Snapshot is unavailable");
+      if (
+        input.expectedSource &&
+        (snapshot.id !== input.expectedSource.sourceSnapshotId ||
+          snapshot.canonicalAudioFingerprint !== input.expectedSource.canonicalAudioFingerprint)
+      )
+        throw new LocalMediaChangedError("Analysis Source Snapshot changed");
       if (source?.identity.kind === "youtube") {
         const recording = youTubeRecordingRange(project.records);
         const pcm = await this.#verifiedRecordingFor(recording, signal);
@@ -726,7 +731,7 @@ export class LocalMediaService {
       for (const locator of locators) {
         try {
           const candidate = await this.#verifyLocalWav(locator.path, signal);
-          if (candidate.media.byteFingerprint === source.identity.fingerprint) {
+          if (matchesLocalSnapshot(candidate.media, snapshot)) {
             lease = candidate;
             break;
           }
@@ -741,10 +746,8 @@ export class LocalMediaService {
       }
       if (!lease) {
         signal?.throwIfAborted();
-        const snapshot = projectSnapshot(source, project.records);
         const sampleRate = project.envelope.payload.sampleRate;
         if (
-          snapshot &&
           sampleRate === CANONICAL_SAMPLE_RATE &&
           range.startSourceSample === 0 &&
           range.endSourceSample === snapshot.durationSamples
@@ -879,6 +882,7 @@ export class LocalMediaService {
         path: capability.path,
         status: "available" as const,
         verifiedAt: observedAt,
+        verifiedAudio: verifiedAudioObservation(capability, existingSource?.snapshots),
       };
       const source = existingSource ?? {
         id: sourceId,
@@ -925,7 +929,15 @@ export class LocalMediaService {
           sourceId,
           startSourceSample: input.startSourceSample,
         },
-        sources: [{ ...source, locators: [...source.locators, locator] }],
+        sources: [
+          {
+            ...source,
+            snapshots: source.snapshots.filter(
+              ({ id }) => id === locator.verifiedAudio.sourceSnapshotId,
+            ),
+            locators: [...source.locators, locator],
+          },
+        ],
       });
       const projectId = opaqueId("project");
       const envelope = buildUnanalyzedProjectEnvelope({
@@ -995,6 +1007,7 @@ export class LocalMediaService {
             path: verified.path,
             status: "available",
             verifiedAt: this.#now().toISOString(),
+            verifiedAudio: verifiedAudioObservation(verified, source.snapshots),
           }),
         [lease],
       );
@@ -1070,6 +1083,9 @@ export class LocalMediaService {
         sourceId: range.sourceId,
       };
     }
+    const snapshot = projectSnapshot(source, project.records);
+    if (!snapshot)
+      return { kind: "unavailable", projectId: input.projectId, sourceId: range.sourceId };
     const locators = source.locators
       .filter(
         (locator): locator is LocalFileLocator =>
@@ -1090,6 +1106,7 @@ export class LocalMediaService {
           await this.#markLocatorUnavailable(source.id, locator);
           continue;
         }
+        if (!matchesLocalSnapshot(verified, snapshot)) continue;
         const capabilityId = await this.#capabilities.replacePlayback(
           input.generationId,
           input.projectId,
@@ -1111,21 +1128,19 @@ export class LocalMediaService {
       }
     }
     if (this.#offlineCache) {
-      const snapshot = projectSnapshot(source, project.records);
-      if (snapshot && range.endSourceSample <= snapshot.durationSamples) {
+      if (range.endSourceSample <= snapshot.durationSamples) {
         const recording = {
           ...range,
           sampleRate: project.envelope.payload.sampleRate,
           sourceSnapshotId: snapshot.id,
           canonicalAudioFingerprint: snapshot.canonicalAudioFingerprint,
         };
-        const cached = await this.#offlineCache.readRange(recording);
+        const cached = await this.#cachedRecording(recording, "local_file");
         if (
           cached &&
           (range.startSourceSample !== 0 ||
             range.endSourceSample !== snapshot.durationSamples ||
-            "sha256:" + createHash("sha256").update(cached.bytes).digest("hex") ===
-              snapshot.canonicalAudioFingerprint)
+            cached.sha256 === snapshot.canonicalAudioFingerprint)
         )
           return this.#openRecordingPlayback(
             input,
@@ -1249,7 +1264,7 @@ export class LocalMediaService {
     if (source === undefined || source.identity.kind !== "local_file") {
       throw new Error("Project Source is unavailable");
     }
-    const snapshot = source.snapshots[0];
+    const snapshot = projectSnapshot(source, project.records);
     if (snapshot === undefined) throw new Error("Project Source snapshot is unavailable");
     const locator = source.locators.find(
       (candidate): candidate is LocalFileLocator =>
@@ -1263,6 +1278,8 @@ export class LocalMediaService {
         await this.#markLocatorUnavailable(source.id, locator);
         throw new Error("Project Source Locator no longer matches its identity");
       }
+      if (!matchesLocalSnapshot(verified, snapshot))
+        throw new LocalMediaChangedError("Local audio does not match the Project Snapshot");
       const durationSamples = range.endSourceSample - range.startSourceSample;
       return await consume({
         canonicalAudioFingerprint: snapshot.canonicalAudioFingerprint,
@@ -1540,11 +1557,33 @@ function parseCanonicalWav(probe: Buffer, byteSize: number) {
   return { ...data, durationSamples: data.dataSize / format.blockAlign };
 }
 
+type SourceSnapshots = ProjectOwnedRecords["sources"][number]["snapshots"];
+
+function matchesLocalSnapshot(media: VerifiedLocalMedia, snapshot: SourceSnapshots[number]) {
+  return (
+    snapshot.provenance.kind === "local_file" &&
+    media.byteFingerprint === snapshot.byteFingerprint &&
+    media.byteSize === snapshot.byteSize &&
+    media.durationSamples === snapshot.durationSamples &&
+    media.canonicalAudioFingerprint === snapshot.canonicalAudioFingerprint
+  );
+}
+
+function verifiedAudioObservation(media: VerifiedLocalMedia, snapshots?: SourceSnapshots) {
+  const matches = snapshots?.filter((snapshot) => matchesLocalSnapshot(media, snapshot));
+  if (matches && matches.length !== 1)
+    throw new LocalMediaChangedError("Local audio has no unique matching Snapshot");
+  return {
+    sourceSnapshotId: matches?.[0]?.id ?? snapshotIdFor(media.byteFingerprint),
+    canonicalAudioFingerprint: media.canonicalAudioFingerprint,
+    durationSamples: media.durationSamples,
+  };
+}
+
 function projectSnapshot(
   source: ProjectOwnedRecords["sources"][number],
   records: ProjectOwnedRecords,
 ) {
-  if (source.snapshots.length === 1) return source.snapshots[0];
   const identities = records.analysisManifests.map(({ manifest }) => manifest.candidateIdentity);
   const candidates = source.snapshots.filter(
     (snapshot) =>

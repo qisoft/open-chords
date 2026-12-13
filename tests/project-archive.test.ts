@@ -685,11 +685,7 @@ it("stages independently verified full local audio after the original moves and 
     const data = { bytes: wav.subarray(44), range, archiveManifestHash: sha256("archive") };
     const destinationPath = join(root, "staged.wav");
     await rm(path);
-    await cache.store({ ...data, verification: "archive_attested" });
-    await expect(media.stageAnalysisInput({ projectId, destinationPath })).rejects.toMatchObject({
-      code: "ENOENT",
-    });
-    const { entry } = await cache.store({ ...data, verification: "snapshot_fingerprint" });
+    const { entry } = await cache.store({ ...data, verification: "archive_attested" });
     await media.stageAnalysisInput({ projectId, destinationPath });
     expect(await readFile(destinationPath)).toEqual(wav);
     expect(await media.openPlayback({ generationId, projectId })).toMatchObject({

@@ -40,7 +40,12 @@ export function LyricsSelection({
   const [sending, setSaving] = useState(false);
   const [submitted, setSubmitted] = useState<string>();
   const saving = sending || submitted === snapshot.projectRevisionId;
-  const [candidateLanguage, setCandidateLanguage] = useState("und");
+  const [candidateLanguage, setCandidateLanguage] = useState("");
+  const override = candidateLanguage.trim() || "und";
+  const validLanguage = (value: string) =>
+    LyricsInputSchema.shape.language.safeParse(value).success;
+  const needsLanguage = (candidate: LyricsCandidate) =>
+    candidate.language === "und" || !validLanguage(candidate.language);
   useLayoutEffect(() => {
     onSaving(saving);
     return () => onSaving(false);
@@ -215,11 +220,14 @@ export function LyricsSelection({
               <option value="srt">SRT</option>
             </select>
           </label>
+          {!validLanguage(language) && (
+            <p role="alert">Use a language code like en or ru, or leave the language blank.</p>
+          )}
           <p>Use LRC or WebVTT to include timestamps.</p>
           <button
             className="primary-button"
             type="button"
-            disabled={timingDirty || !text.trim()}
+            disabled={timingDirty || !text.trim() || !validLanguage(language)}
             onClick={() => void save()}
           >
             <Check size={16} aria-hidden="true" />
@@ -298,15 +306,21 @@ export function LyricsSelection({
               </button>
             </div>
           </details>
-          {candidates.some((candidate) => candidate.language === "und") && (
+          {candidates.some(needsLanguage) && (
             <label>
               Language for results without a language tag
               <input
                 maxLength={35}
                 placeholder="Auto-detect"
-                value={candidateLanguage === "und" ? "" : candidateLanguage}
-                onChange={(event) => setCandidateLanguage(event.target.value || "und")}
+                value={candidateLanguage}
+                aria-invalid={!validLanguage(override)}
+                onChange={(event) => setCandidateLanguage(event.target.value)}
               />
+              {!validLanguage(override) && (
+                <span role="alert">
+                  Use a language code like en or ru, or leave blank for auto-detection.
+                </span>
+              )}
             </label>
           )}
           {candidates.length > 0 && (
@@ -318,15 +332,16 @@ export function LyricsSelection({
                   </span>
                   <button
                     type="button"
-                    disabled={dirty || timingDirty}
+                    disabled={
+                      dirty || timingDirty || (needsLanguage(candidate) && !validLanguage(override))
+                    }
                     onClick={() =>
                       void network({
                         type: "select",
                         candidateId: candidate.id,
                         projectId: snapshot.project.id,
                         expectedProjectRevisionId: searchRevision.current,
-                        language:
-                          candidate.language === "und" ? candidateLanguage : candidate.language,
+                        language: needsLanguage(candidate) ? override : candidate.language,
                       })
                     }
                   >

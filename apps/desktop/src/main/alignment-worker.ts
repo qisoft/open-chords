@@ -97,6 +97,7 @@ export function createContainedAlignmentWorker(options: Options): AlignmentWorke
         throw new AlignmentExecutionError("integrity");
       await mkdir(join(prepared.workspace, "temporary"), { recursive: true, mode: 0o700 });
       const dimensions = await options.media.stageAnalysisInput({
+        expectedSource: source,
         signal,
         projectId: input.recipe.projectId,
         destinationPath: join(prepared.workspace, "audio.wav"),

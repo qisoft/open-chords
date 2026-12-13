@@ -59,7 +59,7 @@ type Options = {
     ProjectLibrary,
     | "findLocalFileSourceByFingerprint"
     | "getSourceById"
-    | "hasAcquiredYouTubeRecording"
+    | "hasIndependentRecording"
     | "listProjects"
     | "listYouTubeSources"
     | "migrateToCurrentSchema"
@@ -236,29 +236,32 @@ export class ProjectArchiveImports {
       declaration.endSourceSample === snapshot.durationSamples &&
       sha256(bytes) === snapshot.canonicalAudioFingerprint;
     if (known && !fullRange) return { reason: "unverifiable_for_known_source", state: "blocked" };
-    const verified =
+    const range = {
+      canonicalAudioFingerprint: snapshot.canonicalAudioFingerprint,
+      endSourceSample: declaration.endSourceSample,
+      sampleRate: declaration.sampleRate,
+      sourceId: declaration.sourceId,
+      sourceSnapshotId: declaration.sourceSnapshotId,
+      startSourceSample: declaration.startSourceSample,
+    };
+    const verification =
       known &&
-      (snapshot.provenance.kind !== "youtube_acquisition" ||
-        this.#options.library.hasAcquiredYouTubeRecording(
-          declaration.sourceId,
-          snapshot.canonicalAudioFingerprint,
-          snapshot.durationSamples,
-        ));
+      fullRange &&
+      this.#options.library.hasIndependentRecording(
+        range,
+        snapshot.provenance.kind === "local_file" ? "local_file" : "youtube",
+      )
+        ? "snapshot_fingerprint"
+        : "archive_attested";
     try {
       const stored = await this.#options.cache.store({
         archiveManifestHash: inspected.manifestHash,
         bytes,
-        range: {
-          canonicalAudioFingerprint: snapshot.canonicalAudioFingerprint,
-          endSourceSample: declaration.endSourceSample,
-          sampleRate: declaration.sampleRate,
-          sourceId: declaration.sourceId,
-          sourceSnapshotId: declaration.sourceSnapshotId,
-          startSourceSample: declaration.startSourceSample,
-        },
-        verification: verified ? "snapshot_fingerprint" : "archive_attested",
+        range,
+        verification,
       });
-      return { state: stored.state, verification: stored.entry.verification };
+      // Older caches may have promoted a repeat import without independent proof.
+      return { state: stored.state, verification };
     } catch (error) {
       return {
         reason: error instanceof OfflineMediaBlockedError ? error.reason : "write_failed",

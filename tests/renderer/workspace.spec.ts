@@ -1347,6 +1347,75 @@ test("practice Play starts at the loop boundary and count-in is cancellable by k
   }
 });
 
+test("provider language validation keeps search results available", async () => {
+  const stateRoot = await realpath(await mkdtemp(join(tmpdir(), "oc-candidate-")));
+  const library = await openProjectLibrary({ stateRoot });
+  const envelope = ProjectEnvelopeSchema.parse(
+    JSON.parse(
+      readFileSync(
+        join(repositoryRoot, "packages/testkit/contracts/v1/valid/project-envelope.json"),
+        "utf8",
+      ),
+    ),
+  );
+  await library.createProject({ envelope, records: goldenRecords() });
+  const application = await launch(stateRoot);
+  try {
+    await application.evaluate(({ ipcMain }, channel) => {
+      ipcMain.removeHandler(channel);
+      ipcMain.handle(
+        channel,
+        (_, command: { action: { type: string; language?: string }; type: string }) => {
+          const { action, ...rest } = command;
+          if (action.type === "select")
+            Object.defineProperty(globalThis, "selectedLanguage", {
+              value: action.language,
+              configurable: true,
+            });
+          return {
+            ...rest,
+            type: "lyrics.result",
+            offline: false,
+            ...(action.type === "search"
+              ? {
+                  candidates: [
+                    {
+                      id: "candidate_" + "a".repeat(32),
+                      label: "Song",
+                      provider: "lrclib",
+                      language: "und",
+                      timingKind: "line",
+                    },
+                  ],
+                }
+              : {}),
+          };
+        },
+      );
+    }, DESKTOP_IPC_CHANNELS.lyricsPerform);
+    const page = await application.firstWindow();
+    await page.locator(".song-entry").first().click();
+    await page.getByRole("button", { name: "Choose lyrics" }).click();
+    await page.getByLabel("Track and artist").fill("Artist Song");
+    for (const code of ["ru", ""]) {
+      await page.getByRole("button", { name: "Search LRCLIB" }).click();
+      const field = page.getByLabel("Language for results");
+      const choose = page.getByRole("button", { name: "Use Song" });
+      await field.fill("English");
+      await expect(choose).toBeDisabled();
+      await expect(page.getByText(/leave blank for auto-detection/)).toBeVisible();
+      await field.fill(code);
+      await choose.click();
+      await expect
+        .poll(() => application.evaluate(() => Reflect.get(globalThis, "selectedLanguage")))
+        .toBe(code || "und");
+    }
+  } finally {
+    await application.close();
+    await rm(stateRoot, { recursive: true, force: true });
+  }
+});
+
 test("lyrics text selection and correction persist through the actual desktop capability", async () => {
   const stateRoot = await realpath(await mkdtemp(join(tmpdir(), "open-chords-lyrics-ui-")));
   const library = await openProjectLibrary({ stateRoot });

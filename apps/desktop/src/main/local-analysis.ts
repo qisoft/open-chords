@@ -285,6 +285,7 @@ function createLocalAnalysisRunner(options: LocalAnalysisOptions) {
       try {
         input.signal.throwIfAborted();
         staged = await options.media.stageAnalysisInput({
+          expectedSource: input.job,
           signal: input.signal,
           destinationPath: inputPath,
           projectId: input.job.projectId,

@@ -222,7 +222,7 @@ export class OfflineMediaCache {
     )
       return null;
     const bytes = await this.#readBytes(entry);
-    return bytes ? { bytes, verification: entry.verification } : null;
+    return bytes ? { bytes, sha256: entry.sha256 } : null;
   }
 
   async #readBytes(entry: OfflineMediaCacheEntry) {

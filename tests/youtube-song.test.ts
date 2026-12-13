@@ -573,93 +573,125 @@ it("aborts verification before opening a cancelled YouTube recording", async () 
   });
 });
 
-it("keeps imported YouTube audio playback-only until independently reacquired, including repeat imports and history selection", async () => {
-  const origin = await fixture();
-  const destination = await fixture();
-  const { options, offlineCache, start } = destination;
-  const { library, media, stateRoot } = options;
-  try {
-    const first = await openYouTubeSong(origin.options, url);
-    const original = await origin.options.library.readProject(first.projectId!);
-    const { document } = archivedProjectFor(original);
-    const projectId = "project_archived_variant";
-    document.envelope.payload.id = projectId;
-    const sourceSnapshotId = document.records.sources[0]!.snapshots[0]!.id;
-    const path = join(stateRoot, "import.ocarchive");
-    const archive = writePortableProjectArchive({
-      document,
-      media: {
-        bytes: wav.subarray(44),
-        channels: 1,
-        encoding: "pcm_s16le",
-        sampleRate: 48000,
-        sourceSnapshotId,
-        ...document.records.projectRange,
-      },
-    });
-    await writeFile(path, archive.archive);
-    const imports = new ProjectArchiveImports({
-      library,
-      cache: offlineCache,
-      pickArchive: async () => path,
-    });
-    for (const state of ["imported", "already_present"]) {
-      expect(await imports.importArchive({ adoptOfflineMedia: true })).toMatchObject({
-        state,
-        projectId,
-        offlineMedia: { verification: "archive_attested" },
-      });
-    }
-    const playback = await media.openPlayback({ projectId, generationId: "generation_fixture" });
-    expect(playback).toMatchObject({ kind: "ready", offlineVerification: "archive_attested" });
-    if (playback.kind !== "ready") throw new Error("Missing archived recording");
-    expect(
-      (await media.readPlaybackRange({ capabilityId: playback.capabilityId, startByte: 44 })).bytes,
-    ).toEqual(wav.subarray(44));
-    const destinationPath = join(stateRoot, "stage.wav");
-    await expect(media.stageAnalysisInput({ destinationPath, projectId })).rejects.toThrow(
-      "Reopen the link",
-    );
-    await expect(media.readVerifiedProjectRange(projectId, async () => undefined)).rejects.toThrow(
-      "Reopen the link",
-    );
-    expect(await media.connectYouTubeRecording(projectId, videoId, true)).toBe("missing");
-    const supplied = SongRecording.fromBytes(wav.subarray(44));
+it.each([true, false])(
+  "keeps archived YouTube audio playback-only until reacquired (saveOffline=%s)",
+  async (saveOffline) => {
+    const origin = await fixture();
+    const destination = await fixture();
+    const { options, offlineCache, start } = destination;
+    const { library, media, stateRoot } = options;
     try {
+      const first = await openYouTubeSong(origin.options, url);
+      const original = await origin.options.library.readProject(first.projectId!);
+      const { document } = archivedProjectFor(original);
+      const projectId = "project_archived_variant";
+      document.envelope.payload.id = projectId;
+      const sourceSnapshotId = document.records.sources[0]!.snapshots[0]!.id;
+      const path = join(stateRoot, "import.ocarchive");
+      const archive = writePortableProjectArchive({
+        document,
+        media: {
+          bytes: wav.subarray(44),
+          channels: 1,
+          encoding: "pcm_s16le",
+          sampleRate: 48000,
+          sourceSnapshotId,
+          ...document.records.projectRange,
+        },
+      });
+      await writeFile(path, archive.archive);
+      const imports = new ProjectArchiveImports({
+        library,
+        cache: offlineCache,
+        pickArchive: async () => path,
+      });
+      for (const state of ["imported", "already_present"]) {
+        expect(await imports.importArchive({ adoptOfflineMedia: true })).toMatchObject({
+          state,
+          projectId,
+          offlineMedia: { verification: "archive_attested" },
+        });
+      }
+      const playback = await media.openPlayback({ projectId, generationId: "generation_fixture" });
+      expect(playback).toMatchObject({ kind: "ready", offlineVerification: "archive_attested" });
+      if (playback.kind !== "ready") throw new Error("Missing archived recording");
+      expect(
+        (await media.readPlaybackRange({ capabilityId: playback.capabilityId, startByte: 44 }))
+          .bytes,
+      ).toEqual(wav.subarray(44));
+      const destinationPath = join(stateRoot, "stage.wav");
+      await expect(media.stageAnalysisInput({ destinationPath, projectId })).rejects.toThrow(
+        "Reopen the link",
+      );
       await expect(
-        media.connectYouTubeRecording(projectId, videoId, true, supplied),
-      ).rejects.toThrow("No matching YouTube acquisition");
+        media.readVerifiedProjectRange(projectId, async () => undefined),
+      ).rejects.toThrow("Reopen the link");
+      expect(await media.connectYouTubeRecording(projectId, videoId, true)).toBe("missing");
+      const supplied = SongRecording.fromBytes(wav.subarray(44));
+      try {
+        await expect(
+          media.connectYouTubeRecording(projectId, videoId, true, supplied),
+        ).rejects.toThrow("No matching YouTube acquisition");
+      } finally {
+        await supplied.release();
+      }
+      expect(start).not.toHaveBeenCalled();
+      expect((await offlineCache.list())[0]).toMatchObject({
+        verification: "archive_attested",
+        origin: { kind: "portable_project_archive" },
+      });
+      const entry = (await offlineCache.list())[0]!;
+      await offlineCache.store({
+        range: entry.range,
+        bytes: wav.subarray(44),
+        verification: "snapshot_fingerprint",
+        origin: "youtube_acquisition",
+      });
+      expect(await imports.importArchive({ adoptOfflineMedia: true })).toMatchObject({
+        offlineMedia: { state: "already_cached", verification: "archive_attested" },
+      });
+      expect(
+        await media.openPlayback({ projectId, generationId: "generation_fixture" }),
+      ).toMatchObject({ offlineVerification: "archive_attested" });
+      await offlineCache.remove(entry.id);
+      await imports.importArchive({ adoptOfflineMedia: true });
+      const historyUrl = youTubeWatchUrl(videoId);
+      expect(sameYouTubeVideo(url, historyUrl)).toBe(true);
+      const restored = await openYouTubeSong(
+        {
+          ...options,
+          saveOffline,
+          ...(sameYouTubeVideo(url, historyUrl) ? { restoreProjectId: projectId } : {}),
+        },
+        historyUrl,
+      );
+      expect(restored.projectId).toBe(projectId);
+      expect(start).toHaveBeenCalledTimes(1);
+      expect((await offlineCache.list())[0]).toMatchObject({
+        verification: saveOffline ? "snapshot_fingerprint" : "archive_attested",
+        origin: { kind: saveOffline ? "youtube_acquisition" : "portable_project_archive" },
+      });
+      const reopened = new LocalMediaService({
+        library: await openProjectLibrary({ stateRoot }),
+        offlineCache: await openOfflineMediaCache({ stateRoot, reserveBytes: 0 }),
+        pickFile: async () => null,
+      });
+      reopened.activateGeneration("generation_fixture");
+      try {
+        expect(
+          await reopened.openPlayback({ projectId, generationId: "generation_fixture" }),
+        ).toMatchObject({ offlineVerification: "snapshot_fingerprint" });
+        await reopened.stageAnalysisInput({ destinationPath, projectId });
+        expect(await readFile(destinationPath)).toEqual(wav);
+      } finally {
+        await reopened.dispose();
+      }
     } finally {
-      await supplied.release();
+      await origin.close();
+      await destination.close();
     }
-    expect(start).not.toHaveBeenCalled();
-    expect((await offlineCache.list())[0]).toMatchObject({
-      verification: "archive_attested",
-      origin: { kind: "portable_project_archive" },
-    });
-    const historyUrl = youTubeWatchUrl(videoId);
-    expect(sameYouTubeVideo(url, historyUrl)).toBe(true);
-    const restored = await openYouTubeSong(
-      {
-        ...options,
-        saveOffline: true,
-        ...(sameYouTubeVideo(url, historyUrl) ? { restoreProjectId: projectId } : {}),
-      },
-      historyUrl,
-    );
-    expect(restored.projectId).toBe(projectId);
-    expect(start).toHaveBeenCalledTimes(1);
-    expect((await offlineCache.list())[0]).toMatchObject({
-      verification: "snapshot_fingerprint",
-      origin: { kind: "youtube_acquisition" },
-    });
-    await media.stageAnalysisInput({ destinationPath, projectId });
-    expect(await readFile(destinationPath)).toEqual(wav);
-  } finally {
-    await origin.close();
-    await destination.close();
-  }
-});
+  },
+);
 
 it("retains the selected project across canonical URL variants only", () => {
   expect(sameYouTubeVideo(url, url)).toBe(true);
