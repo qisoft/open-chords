@@ -630,15 +630,29 @@ export class ProjectLibrary {
   #findSource(
     matches: (source: ProjectOwnedRecords["sources"][number]) => boolean,
   ): ProjectOwnedRecords["sources"][number] | undefined {
+    // A project retains only its own Snapshot subset. Source and Snapshot
+    // identity conflicts have already been rejected by the authority index.
+    type Source = ProjectOwnedRecords["sources"][number];
+    let retained: Source | undefined;
+    const snapshots = new Map<string, Source["snapshots"][number]>();
+    const observations = new Map<string, Source["metadataObservations"][number]>();
     for (const entry of this.#entries.values()) {
       if (entry.location !== "active" || entry.status !== "active" || entry.revision === undefined)
         continue;
-      const source = this.#recordsWithCurrentLocators(entry.revision.payload.records).sources.find(
-        matches,
-      );
-      if (source !== undefined) return structuredClone(source);
+      const source = entry.revision.payload.records.sources.find(matches);
+      if (!source) continue;
+      retained ??= source;
+      for (const snapshot of source.snapshots) snapshots.set(snapshot.id, snapshot);
+      for (const observation of source.metadataObservations)
+        observations.set(observation.id, observation);
     }
-    return undefined;
+    if (!retained) return undefined;
+    return structuredClone({
+      ...retained,
+      locators: this.#locatorCatalog.get(retained.id) ?? retained.locators,
+      snapshots: [...snapshots.values()],
+      metadataObservations: [...observations.values()],
+    });
   }
 
   async createProject(input: {

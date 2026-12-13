@@ -230,6 +230,193 @@ describe("Offline Media Cache adoption from archives", () => {
     }
   });
 
+  it("creates a fresh Snapshot when an archive claims the file hash but misstates its audio", async () => {
+    const { library, stateRoot, importFile } = await harness("oc-media-conflict-");
+    const wav = monoPcmWav(Array(48000).fill(5));
+    const document = fullRangeDocument(Buffer.alloc(96000, 1));
+    const source = document.records.sources[0]!;
+    source.identity = { kind: "local_file", fingerprint: sha256(wav) };
+    const archived = source.snapshots[0]!;
+    archived.byteFingerprint = sha256(wav);
+    archived.id = "snapshot_" + sha256(wav).slice(7);
+    const archive = rawZip(signedArchiveEntries(document));
+    expect(await importFile("conflict.ocarchive", archive, false)).toMatchObject({
+      state: "imported",
+    });
+    const path = join(stateRoot, "real.wav");
+    await writeFile(path, wav);
+    const media = new LocalMediaService({ library, pickFile: async () => path });
+    const generationId = "generation_fixture";
+    media.activateGeneration(generationId);
+    try {
+      const selected = await media.pickLocalFile(generationId);
+      if (selected.kind !== "selected") throw new Error("Missing file");
+      const { projectId, sourceId } = await media.createProject({
+        generationId,
+        capabilityId: selected.capabilityId,
+        startSourceSample: 0,
+        endSourceSample: 48000,
+      });
+      expect(sourceId).toBe(source.id);
+      const identity = await media.getAnalysisSource(projectId);
+      expect(identity.sourceSnapshotId).not.toBe(archived.id);
+      expect(identity.canonicalAudioFingerprint).toBe(sha256(wav.subarray(44)));
+      await media.stageAnalysisInput({ projectId, destinationPath: join(stateRoot, "new.wav") });
+      await expect(
+        media.stageAnalysisInput({
+          projectId: "project_golden",
+          destinationPath: join(stateRoot, "wrong.wav"),
+        }),
+      ).rejects.toThrow("no longer matches");
+      expect(await media.openPlayback({ projectId: "project_golden", generationId })).toMatchObject(
+        { kind: "unavailable" },
+      );
+      expect(library.getSourceById(sourceId)?.snapshots).toHaveLength(2);
+      expect(await importFile("conflict.ocarchive", archive, false)).toMatchObject({
+        state: "already_present",
+      });
+    } finally {
+      await media.dispose();
+    }
+  });
+
+  it("uses a unique relink observation across multiple eligible Snapshots and preserves both archive subsets", async () => {
+    const { library, stateRoot, importFile } = await harness("oc-media-subsets-");
+    const wav = monoPcmWav(Array(48000).fill(6));
+    const document = fullRangeDocument(wav.subarray(44));
+    const source = document.records.sources[0]!;
+    source.identity = { kind: "local_file", fingerprint: sha256(wav) };
+    const snapshot = source.snapshots[0]!;
+    snapshot.byteFingerprint = sha256(wav);
+    source.snapshots.unshift({
+      ...snapshot,
+      id: "snapshot_other",
+      canonicalAudioFingerprint: sha256("different"),
+    });
+    const archive = rawZip(signedArchiveEntries(document));
+    expect(await importFile("both.ocarchive", archive, false)).toMatchObject({ state: "imported" });
+    const path = join(stateRoot, "matching.wav");
+    await writeFile(path, wav);
+    const media = new LocalMediaService({ library, pickFile: async () => path });
+    const generationId = "generation_fixture";
+    const projectId = "project_golden";
+    media.activateGeneration(generationId);
+    try {
+      await expect(media.getAnalysisSource(projectId)).rejects.toThrow("Snapshot is unavailable");
+      expect(await media.relinkSource({ sourceId: source.id, generationId })).toMatchObject({
+        kind: "relinked",
+      });
+      expect(await media.openPlayback({ generationId, projectId })).toMatchObject({
+        kind: "ready",
+      });
+      expect(await media.getAnalysisSource(projectId)).toMatchObject({
+        sourceSnapshotId: snapshot.id,
+      });
+      await media.stageAnalysisInput({
+        projectId,
+        destinationPath: join(stateRoot, "relinked.wav"),
+      });
+      expect(
+        await media.readVerifiedProjectRange(projectId, async (range) => range.sourceSnapshotId),
+      ).toBe(snapshot.id);
+      const selected = await media.pickLocalFile(generationId);
+      if (selected.kind !== "selected") throw new Error("Missing file");
+      const created = await media.createProject({
+        generationId,
+        capabilityId: selected.capabilityId,
+        startSourceSample: 0,
+        endSourceSample: 48000,
+      });
+      const { document: subset } = archivedProjectFor(await library.readProject(created.projectId));
+      expect(subset.records.sources[0]!.snapshots).toEqual([snapshot]);
+      expect(
+        await importFile("subset.ocarchive", rawZip(signedArchiveEntries(subset)), false),
+      ).toMatchObject({ state: "already_present", projectId: created.projectId });
+      expect(await importFile("both.ocarchive", archive, false)).toMatchObject({
+        state: "already_present",
+        projectId,
+      });
+      expect(library.listProjects()).toHaveLength(2);
+    } finally {
+      await media.dispose();
+    }
+  });
+
+  it.each(["playback", "analysis", "export"])(
+    "persists legacy locator verification after %s",
+    async (operation) => {
+      const { library, stateRoot, cache } = await harness("oc-media-legacy-");
+      const wav = monoPcmWav(Array(48000).fill(8));
+      const bytes = wav.subarray(44);
+      const path = join(stateRoot, "legacy.wav");
+      await writeFile(path, wav);
+      const records = goldenRecords();
+      const source = records.sources[0]!;
+      source.identity = { kind: "local_file", fingerprint: sha256(wav) };
+      source.locators = [
+        {
+          id: "locator_old",
+          kind: "local_file",
+          status: "available",
+          path,
+          fingerprint: sha256(wav),
+          verifiedAt: "2026-08-21T08:00:00Z",
+        },
+      ];
+      const snapshot = source.snapshots[0]!;
+      snapshot.byteFingerprint = sha256(wav);
+      snapshot.canonicalAudioFingerprint = sha256(bytes);
+      await library.createProject({ envelope: envelope(), records });
+      const projectId = "project_golden";
+      const range = {
+        ...records.projectRange,
+        sampleRate: 48000,
+        sourceSnapshotId: snapshot.id,
+        canonicalAudioFingerprint: sha256(bytes),
+      };
+      await cache.store({
+        range,
+        bytes,
+        verification: "archive_attested",
+        archiveManifestHash: sha256("archive"),
+      });
+      expect(library.hasIndependentRecording(range, "local_file")).toBe(false);
+      const media = new LocalMediaService({
+        library,
+        pickFile: async () => null,
+        offlineCache: cache,
+      });
+      try {
+        if (operation === "playback") {
+          const generationId = "generation_fixture";
+          media.activateGeneration(generationId);
+          await media.openPlayback({ projectId, generationId });
+        } else if (operation === "analysis") {
+          await media.stageAnalysisInput({
+            projectId,
+            destinationPath: join(stateRoot, "first.wav"),
+          });
+        } else await media.readVerifiedProjectRange(projectId, async () => undefined);
+        expect(library.hasIndependentRecording(range, "local_file")).toBe(true);
+      } finally {
+        await media.dispose();
+      }
+      await rm(path);
+      const reopened = new LocalMediaService({
+        library: await openProjectLibrary({ stateRoot }),
+        pickFile: async () => null,
+        offlineCache: cache,
+      });
+      try {
+        const destinationPath = join(stateRoot, "cached.wav");
+        await reopened.stageAnalysisInput({ projectId, destinationPath });
+        expect(await readFile(destinationPath)).toEqual(wav);
+      } finally {
+        await reopened.dispose();
+      }
+    },
+  );
+
   it("rejects ambiguous project Snapshot identities before creating or staging an analysis job", async () => {
     const { library, stateRoot } = await harness("oc-media-ambiguous-");
     const records = goldenRecords();

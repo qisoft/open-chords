@@ -185,27 +185,30 @@ export class ProjectArchiveImports {
       if (established === undefined) return source;
       if (canonicalSerialize(established.identity) !== canonicalSerialize(source.identity))
         throw new ImportRejected("source_conflict");
-      const redefined = source.snapshots.some((snapshot) => {
-        const retained = established.snapshots.find(({ id }) => id === snapshot.id);
-        return (
-          retained !== undefined &&
-          (retained.byteFingerprint !== snapshot.byteFingerprint ||
-            retained.byteSize !== snapshot.byteSize ||
-            retained.canonicalAudioFingerprint !== snapshot.canonicalAudioFingerprint ||
-            retained.durationSamples !== snapshot.durationSamples)
-        );
-      });
-      if (redefined) throw new ImportRejected("source_conflict");
-      if (source.identity.kind === "youtube") {
-        // The global catalog includes every acquisition. Only retain the
-        // library-owned snapshots that actually belong to this project.
-        const requested = new Set(source.snapshots.map((snapshot) => snapshot.id));
-        const snapshots = established.snapshots.filter((snapshot) => requested.has(snapshot.id));
-        if (!snapshots.length && source.id === document.records.projectRange.sourceId)
+      // Preserve the requested order and subset, even if another project
+      // retained different Snapshots for the same local file.
+      const byId = new Map(established.snapshots.map((snapshot) => [snapshot.id, snapshot]));
+      const snapshots = source.snapshots.flatMap((snapshot) => {
+        const retained = byId.get(snapshot.id);
+        if (!retained) return [];
+        if (
+          retained.byteFingerprint !== snapshot.byteFingerprint ||
+          retained.byteSize !== snapshot.byteSize ||
+          retained.canonicalAudioFingerprint !== snapshot.canonicalAudioFingerprint ||
+          retained.durationSamples !== snapshot.durationSamples
+        )
           throw new ImportRejected("source_conflict");
-        return { ...established, snapshots };
-      }
-      return established;
+        return [retained];
+      });
+      if (!snapshots.length && source.id === document.records.projectRange.sourceId)
+        throw new ImportRejected("source_conflict");
+      if (source.identity.kind === "youtube") return { ...established, snapshots };
+      const observations = new Map(established.metadataObservations.map((item) => [item.id, item]));
+      const metadataObservations = source.metadataObservations.flatMap(({ id }) => {
+        const retained = observations.get(id);
+        return retained ? [retained] : [];
+      });
+      return { ...established, snapshots, metadataObservations };
     });
     const adopted = { ...document, records: { ...document.records, sources } };
     try {
