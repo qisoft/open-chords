@@ -1,0 +1,14 @@
+diff --git a/lib/index.js b/lib/index.js
+--- a/lib/index.js
++++ b/lib/index.js
+@@ -36,6 +36,10 @@ class Reader {
+         return this.fileBuffer[this.offset++];
+     }
+     next(len) {
++        if (len < 0 || len > this.size - this.offset) {
++            this.error = true;
++            return [];
++        }
+         const n = new Array();
+         for (let i = 0; i < len; i++) {
+             n[i] = this.nextByte();

@@ -38,7 +38,6 @@ function installStagedMacOSContainment(
   if (acquisitionRuntimeSource) {
     cpSync(
       acquisitionRuntimeSource,
-      fusionRuntimeSource,
       join(service, "Contents", "Resources", "open-chords-acquisition"),
       { recursive: true },
     );
