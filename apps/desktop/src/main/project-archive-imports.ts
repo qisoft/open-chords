@@ -59,6 +59,7 @@ type Options = {
     ProjectLibrary,
     | "findLocalFileSourceByFingerprint"
     | "getSourceById"
+    | "hasIndependentRecording"
     | "listProjects"
     | "listYouTubeSources"
     | "migrateToCurrentSchema"
@@ -184,18 +185,30 @@ export class ProjectArchiveImports {
       if (established === undefined) return source;
       if (canonicalSerialize(established.identity) !== canonicalSerialize(source.identity))
         throw new ImportRejected("source_conflict");
-      const redefined = source.snapshots.some((snapshot) => {
-        const retained = established.snapshots.find(({ id }) => id === snapshot.id);
-        return (
-          retained !== undefined &&
-          (retained.byteFingerprint !== snapshot.byteFingerprint ||
-            retained.byteSize !== snapshot.byteSize ||
-            retained.canonicalAudioFingerprint !== snapshot.canonicalAudioFingerprint ||
-            retained.durationSamples !== snapshot.durationSamples)
-        );
+      // Preserve the requested order and subset, even if another project
+      // retained different Snapshots for the same local file.
+      const byId = new Map(established.snapshots.map((snapshot) => [snapshot.id, snapshot]));
+      const snapshots = source.snapshots.flatMap((snapshot) => {
+        const retained = byId.get(snapshot.id);
+        if (!retained) return [];
+        if (
+          retained.byteFingerprint !== snapshot.byteFingerprint ||
+          retained.byteSize !== snapshot.byteSize ||
+          retained.canonicalAudioFingerprint !== snapshot.canonicalAudioFingerprint ||
+          retained.durationSamples !== snapshot.durationSamples
+        )
+          throw new ImportRejected("source_conflict");
+        return [retained];
       });
-      if (redefined) throw new ImportRejected("source_conflict");
-      return established;
+      if (!snapshots.length && source.id === document.records.projectRange.sourceId)
+        throw new ImportRejected("source_conflict");
+      if (source.identity.kind === "youtube") return { ...established, snapshots };
+      const observations = new Map(established.metadataObservations.map((item) => [item.id, item]));
+      const metadataObservations = source.metadataObservations.flatMap(({ id }) => {
+        const retained = observations.get(id);
+        return retained ? [retained] : [];
+      });
+      return { ...established, snapshots, metadataObservations };
     });
     const adopted = { ...document, records: { ...document.records, sources } };
     try {
@@ -226,21 +239,32 @@ export class ProjectArchiveImports {
       declaration.endSourceSample === snapshot.durationSamples &&
       sha256(bytes) === snapshot.canonicalAudioFingerprint;
     if (known && !fullRange) return { reason: "unverifiable_for_known_source", state: "blocked" };
+    const range = {
+      canonicalAudioFingerprint: snapshot.canonicalAudioFingerprint,
+      endSourceSample: declaration.endSourceSample,
+      sampleRate: declaration.sampleRate,
+      sourceId: declaration.sourceId,
+      sourceSnapshotId: declaration.sourceSnapshotId,
+      startSourceSample: declaration.startSourceSample,
+    };
+    const verification =
+      known &&
+      fullRange &&
+      this.#options.library.hasIndependentRecording(
+        range,
+        snapshot.provenance.kind === "local_file" ? "local_file" : "youtube",
+      )
+        ? "snapshot_fingerprint"
+        : "archive_attested";
     try {
       const stored = await this.#options.cache.store({
         archiveManifestHash: inspected.manifestHash,
         bytes,
-        range: {
-          canonicalAudioFingerprint: snapshot.canonicalAudioFingerprint,
-          endSourceSample: declaration.endSourceSample,
-          sampleRate: declaration.sampleRate,
-          sourceId: declaration.sourceId,
-          sourceSnapshotId: declaration.sourceSnapshotId,
-          startSourceSample: declaration.startSourceSample,
-        },
-        verification: known ? "snapshot_fingerprint" : "archive_attested",
+        range,
+        verification,
       });
-      return { state: stored.state, verification: stored.entry.verification };
+      // Older caches may have promoted a repeat import without independent proof.
+      return { state: stored.state, verification };
     } catch (error) {
       return {
         reason: error instanceof OfflineMediaBlockedError ? error.reason : "write_failed",

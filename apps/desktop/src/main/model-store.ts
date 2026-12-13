@@ -32,7 +32,7 @@ export type AlignmentPack = {
 type Options = {
   stateRoot: string;
   packs: AlignmentPack[];
-  runtime: string;
+  runtime: string | (() => Promise<string | undefined>);
   fetch?: typeof fetch;
   network?: NetworkMode;
 };
@@ -163,7 +163,7 @@ export class ModelStore {
   readonly #root: string;
   readonly #packs: AlignmentPack[];
   readonly #fetch: typeof fetch;
-  readonly #runtime: string;
+  readonly #runtime: Options["runtime"];
   readonly #network: NetworkMode | undefined;
   #controller: AbortController | null = null;
   cancel() {
@@ -180,7 +180,8 @@ export class ModelStore {
   #path(pack: AlignmentPack) {
     return join(this.#root, "packs", digest(JSON.stringify(pack)));
   }
-  async #installed(pack: AlignmentPack) {
+  async #installed(pack: AlignmentPack, signal?: AbortSignal) {
+    signal?.throwIfAborted();
     try {
       const root = this.#path(pack);
       if (!(await lstat(root)).isDirectory()) return false;
@@ -193,7 +194,7 @@ export class ModelStore {
       for (const artifact of pack.artifacts) {
         const path = join(root, artifact.sha256);
         if (artifact.format === "file") {
-          if (!(await verifyFile(path, artifact.bytes, artifact.sha256))) return false;
+          if (!(await verifyFile(path, artifact.bytes, artifact.sha256, signal))) return false;
         } else {
           if (!(await lstat(path)).isDirectory() || !artifact.files) return false;
           for (const file of artifact.files) {
@@ -202,25 +203,29 @@ export class ModelStore {
               parent = join(parent, part);
               if (!(await lstat(parent)).isDirectory()) return false;
             }
-            if (!(await verifyFile(join(path, file.path), file.bytes, file.sha256))) return false;
+            if (!(await verifyFile(join(path, file.path), file.bytes, file.sha256, signal)))
+              return false;
           }
         }
       }
       return true;
     } catch {
+      signal?.throwIfAborted();
       return false;
     }
   }
-  async list() {
+  async list(signal?: AbortSignal) {
+    signal?.throwIfAborted();
     await assertStoreDirectories(this.#root);
     return Promise.all(
       this.#packs.map(async (pack) => ({
         ...structuredClone(pack),
-        installed: await this.#installed(pack),
+        installed: await this.#installed(pack, signal),
       })),
     );
   }
-  async resolve(reference: { id: string; version: string; sha256: string }) {
+  async resolve(reference: { id: string; version: string; sha256: string }, signal?: AbortSignal) {
+    signal?.throwIfAborted();
     await assertStoreDirectories(this.#root);
     for (const pack of this.#packs) {
       const artifact = pack.artifacts.find(
@@ -229,7 +234,7 @@ export class ModelStore {
           item.version === reference.version &&
           item.sha256 === reference.sha256,
       );
-      if (!artifact || !(await this.#installed(pack))) continue;
+      if (!artifact || !(await this.#installed(pack, signal))) continue;
       return join(this.#path(pack), artifact.sha256);
     }
     return null;
@@ -290,23 +295,28 @@ export class ModelStore {
     await rm(removed, { recursive: true, force: true });
   }
   async install(id: string) {
-    await assertStoreDirectories(this.#root);
     const pack = this.#packs.find((item) => item.id === id);
     if (!pack) throw new Error("Unsupported alignment pack");
-    if (pack.runtime !== this.#runtime) throw new Error("Compatible alignment runtime unavailable");
-    if (await this.#installed(pack)) return;
-    if (this.#network?.offline) throw new Error("Offline Mode is enabled");
     if (this.#controller) throw new Error("Model installation busy");
     const controller = new AbortController();
     this.#controller = controller;
     const staging = join(this.#root, "staging", randomUUID());
+    let staged = false;
     const timeout = setTimeout(
       () => controller.abort(new Error("Model transfer deadline exceeded")),
       300_000,
     );
     timeout.unref();
     try {
+      await assertStoreDirectories(this.#root);
+      const runtime = typeof this.#runtime === "string" ? this.#runtime : await this.#runtime();
+      controller.signal.throwIfAborted();
+      if (pack.runtime !== runtime) throw new Error("Compatible alignment runtime unavailable");
+      if (await this.#installed(pack)) return;
+      if (this.#network?.offline) throw new Error("Offline Mode is enabled");
+      controller.signal.throwIfAborted();
       await mkdir(staging);
+      staged = true;
       for (const artifact of pack.artifacts) {
         let response = await this.#fetch(artifact.url, {
           credentials: "omit",
@@ -394,7 +404,7 @@ export class ModelStore {
     } finally {
       clearTimeout(timeout);
       this.#controller = null;
-      await rm(staging, { recursive: true, force: true });
+      if (staged) await rm(staging, { recursive: true, force: true });
     }
   }
 }
@@ -422,12 +432,13 @@ async function readMetadata(path: string) {
   return Buffer.concat(chunks).toString("utf8");
 }
 
-async function verifyFile(path: string, bytes: number, expectedHash: string) {
+async function verifyFile(path: string, bytes: number, expectedHash: string, signal?: AbortSignal) {
+  signal?.throwIfAborted();
   const stat = await lstat(path);
   if (!stat.isFile() || stat.size !== bytes) return false;
   const hash = createHash("sha256");
   let observed = 0;
-  for await (const chunk of createReadStream(path)) {
+  for await (const chunk of createReadStream(path, { signal })) {
     observed += chunk.length;
     if (observed > bytes) return false;
     hash.update(chunk);

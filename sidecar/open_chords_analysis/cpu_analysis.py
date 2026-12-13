@@ -278,7 +278,7 @@ def analyze_canonical(path: Path, config: AnalysisConfig) -> AnalysisResult:
         chroma.shape[1], duration_samples, config.hop_length, config.analysis_window_samples
     )
     chord_events = (
-        _decode_chords(chroma, frame_rms, windows)
+        _harmony(samples)
         if "chords" in requested
         else [_unrequested_interval("chord", duration_samples, {"kind": "no_chord"})]
     )
@@ -491,62 +491,216 @@ def _decode_key_value(vector: np.ndarray) -> tuple[dict[str, str], dict[str, obj
     )
 
 
-def _decode_chord_value(vector: np.ndarray) -> tuple[dict[str, object], dict[str, object]]:
-    intervals_by_quality = {
-        "major": (0, 4, 7),
-        "minor": (0, 3, 7),
-        "diminished": (0, 3, 6),
-        "augmented": (0, 4, 8),
-        "sus2": (0, 2, 7),
-        "sus4": (0, 5, 7),
-        "major7": (0, 4, 7, 11),
-        "minor7": (0, 3, 7, 10),
-        "diminished7": (0, 3, 6, 9),
-        "half_diminished": (0, 3, 6, 10),
-    }
-    candidates: list[tuple[float, int, str]] = []
-    for tonic in range(12):
-        for quality, intervals in intervals_by_quality.items():
-            template = np.zeros(12, dtype=np.float64)
-            template[[(tonic + interval) % 12 for interval in intervals]] = 1.0
-            candidates.append((_cosine(vector, template), tonic, quality))
-    candidates.sort(key=lambda candidate: (-candidate[0], candidate[2], candidate[1]))
-    score, tonic, quality = candidates[0]
-    margin = score - candidates[1][0]
-    return (
-        {
-            "additions": [],
-            "alterations": [],
-            "extensions": [],
-            "kind": "chord",
-            "omissions": [],
-            "quality": quality,
-            "root": PITCH_CLASSES[tonic],
-        },
-        _low_confidence(
-            "chord_template_margin", "cosine_margin", margin, "uncalibrated_chord_template"
-        ),
-    )
+def _pitch_bands(samples: np.ndarray, hop: int) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Centered spectra. Keep prominent low notes separate from upper harmonics."""
+    # A short low-pass before decimation keeps high percussion out of the bass.
+    from scipy.signal import resample_poly
+
+    signal = resample_poly(samples, 1, 8)
+    width = 2048
+    padded = np.pad(signal, width // 2)
+    frames = np.lib.stride_tricks.sliding_window_view(padded, width)[::hop // 8]
+    frames = frames[:(len(samples) + hop - 1) // hop]
+    ranges = ((30, 72.5), (72.5, 145), (145, 1100), (145, 410), (140, 210))
+    bands = np.zeros((len(ranges), len(frames), 12))
+    window = np.hanning(width)
+    # Zero padding and interpolating local maxima resolve low notes between bins.
+    hz_per_bin = CANONICAL_SAMPLE_RATE / 8 / 8192
+    for start in range(0, len(frames), 128):
+        spectrum = np.abs(np.fft.rfft(frames[start:start + 128] * window, 8192))[:, :1550]
+        rows, bins = np.nonzero((spectrum[:, 1:-1] > spectrum[:, :-2]) &
+                                (spectrum[:, 1:-1] >= spectrum[:, 2:]))
+        bins += 1
+        left, peak, right = (spectrum[rows, bins + offset] for offset in (-1, 0, 1))
+        hz = (bins + 0.5 * (left - right) / (left + right - 2 * peak)) * hz_per_bin
+        notes = 69 + 12 * np.log2(hz / 440)
+        pitch = np.rint(notes).astype(int) % 12
+        strength = peak * np.exp(-2 * (notes - np.rint(notes)) ** 2)
+        for band, (lo, hi) in enumerate(ranges):
+            mask = (hz >= lo) & (hz < hi)
+            np.maximum.at(bands[band], (start + rows[mask], pitch[mask]), strength[mask])
+    low, high, mids, lower, tenor = bands
+    return np.maximum(low, high), mids, lower, tenor, np.minimum(low, high)
 
 
-def _decode_chords(
-    chroma: np.ndarray,
-    frame_rms: np.ndarray,
-    windows: list[tuple[int, int, np.ndarray]],
-) -> list[dict[str, object]]:
+def _octave_support(bass: np.ndarray, paired: np.ndarray, noise: np.ndarray,
+                    in_key: np.ndarray) -> np.ndarray:
+    from scipy.ndimage import maximum_filter1d, median_filter, uniform_filter1d
+
+    # The loudest bass pitch may be a held fifth above a quieter moving root.
+    # Require the root in both bass octaves, simultaneous with its fifth.
+    bass_fifth = np.roll(bass, -7, axis=1)
+    # Reject broad kicks or distortion that fill unrelated bass bins.
+    clear = (noise < 0.09) & (np.partition(bass, -3, axis=1)[:, -3] < 0.23)
+    paired_fifth = (paired > 0.115) & (bass_fifth > 0.25) & clear[:, None]
+    persistence = uniform_filter1d(paired_fifth.astype(float), size=25, axis=0, mode="nearest")
+    # Require the fifth to persist across the change, not just sound in a single chord.
+    pedal = uniform_filter1d(bass_fifth, size=121, axis=0, mode="nearest")
+    support_pedal = np.clip((pedal - 0.32) / 0.23, 0, 1)
+    power = np.clip((persistence - 0.17) / 0.25, 0, 1) * in_key * support_pedal
+    # Let the octave pair ring through brief gaps in the fifth.
+    ringing = median_filter(paired, size=(11, 1), mode="nearest")
+    return np.maximum(power, maximum_filter1d(power, size=47, axis=0)
+                       * np.clip((ringing - 0.05) / 0.10, 0, 1))
+
+
+def _color_chord(value: dict[str, object], root: int, frames: np.ndarray,
+                 seventh_support: np.ndarray) -> None:
+    """Require sustained intervals across the segment, ignoring passing melody notes."""
+    if len(frames) < 12:
+        return
+    notes = np.roll(np.percentile(frames, 35, axis=0), -root)
+    if notes[0] < 0.20 or np.count_nonzero(notes > 0.25) > 5:
+        return
+    # Compare complete altered triads against the ordinary fifth and third.
+    # Require each defining pitch to persist, including the seventh when present.
+    if min(notes[3], notes[6]) > max(0.26, 1.6 * max(notes[4], notes[7])):
+        value["quality"] = "diminished"
+        if max(notes[9], notes[10]) > 0.3:
+            value["quality"] = "diminished7" if notes[9] > notes[10] else "half_diminished"
+    elif min(notes[4], notes[8]) > max(0.26, 1.6 * max(notes[3], notes[7])):
+        value["quality"] = "augmented"
+    elif min(notes[2], notes[7]) > max(0.25, 2 * max(notes[3], notes[4], notes[5])):
+        value["quality"] = "sus2"
+    elif notes[5] > 0.25 and notes[5] > 2 * max(notes[3], notes[4]) and notes[7] > 0.10:
+        value["quality"] = "sus4"
+        if notes[10] > 0.35:
+            value["extensions"] = ["7"]
+    elif value["quality"] == "minor" and notes[3] > 0.26 and notes[10] > 0.34:
+        value["quality"] = "minor7"
+    elif (value["quality"] == "major" and len(frames) >= 30 and notes[7] > 0.28
+          and np.median(seventh_support) > 0.25 and notes[11] > 0.26
+          and notes[11] > 2 * notes[10] and notes[3] < 0.2):
+        value["quality"] = "major7"
+    elif value["quality"] == "major" and notes[7] > 0.32 and notes[2] > 0.25:
+        value["additions"] = ["add9"]
+
+
+def _harmony(samples: np.ndarray) -> list[dict[str, object]]:
+    # Score the accompaniment every 40 ms rather than committing to a fixed bar grid.
+    hop = 1920
+    bass, mids, lower, tenor, octaves = _pitch_bands(samples, hop)
+    energy = np.sqrt(np.add.reduceat(samples ** 2, np.arange(0, len(samples), hop)) / hop)
+    # Reject drum transients that sweep across pitches. Leave changes at
+    # their original sample positions by using a centered median.
+    from scipy.ndimage import maximum_filter1d, median_filter, uniform_filter1d
+
+    noise = np.median(bass, axis=1) / (bass.max(axis=1) + 1e-8)
+    bass = median_filter(bass, size=(9, 1), mode="nearest")
+    bass_level = bass.max(axis=1, keepdims=True)
+    mid_level = mids.max(axis=1, keepdims=True)
+    bass = np.maximum(0, bass - np.median(bass, axis=1, keepdims=True))
+    bass /= np.maximum(bass_level, 0.65 * mid_level + 1e-8)
+    mids /= np.maximum(mid_level, 0.15 * bass_level + 1e-8)
+    # A key prior breaks ties for power chords without forcing every chord into one key.
+    profile = (mids + bass).mean(axis=0)
+    key, _ = _decode_key_value(profile)
+    tonic = PITCH_CLASSES.index(key["tonic"])
+    scale = (0, 2, 4, 5, 7, 9, 11) if key["mode"] == "major" else (0, 2, 3, 5, 7, 8, 10)
+    in_key = np.array([(i - tonic) % 12 in scale for i in range(12)])
+    # Discount persistent, detuned low percussion outside the inferred scale.
+    bass *= 0.6 + 0.4 * in_key
+    # A sustained lower voice can carry the harmony without a distinct bass.
+    # Measure persistence per pitch so a kick or a single pluck has little weight.
+    anchor = median_filter(lower / (mid_level + 1e-8), size=(21, 1), mode="nearest")
+    pad = median_filter(mids, size=(17, 1), mode="nearest")
+    stable_bass = uniform_filter1d(bass, size=25, axis=0, mode="nearest").max(axis=1)
+    fifth = np.roll(pad, -7, axis=1)
+    companion = np.maximum.reduce([fifth, np.roll(pad, -3, axis=1), np.roll(pad, -4, axis=1)])
+    tonal = (np.minimum(pad, companion).max(axis=1) > 0.18) & (mid_level[:, 0] > 90 * energy)
+    blend = (tonal * np.clip((0.52 - stable_bass) / 0.32, 0, 1))[:, None]
+    # The lowest pad voice can move independently of the upper arpeggio.
+    # Reject drum sweeps by requiring a stable pitch above the local noise floor.
+    tenor /= mid_level + 1e-8
+    voice = median_filter(tenor, size=(19, 1), mode="nearest")
+    # Several similarly loud peaks here usually belong to broadband percussion.
+    runner_up = np.partition(voice, -2, axis=1)[:, -2]
+    distinct = np.clip((0.26 - uniform_filter1d(runner_up, size=47)) / 0.11, 0, 1)
+    # Confirm persistence on either side without shifting the measured attack.
+    continuity = uniform_filter1d((voice > 0.24).astype(float), size=60, axis=0, mode="nearest")
+    persistent = maximum_filter1d(continuity, size=61, axis=0)
+    support = np.clip((voice - 0.18) / 0.3, 0, 1) * np.clip(persistent * 4 - 2, 0, 1)
+    support *= blend * distinct[:, None]
+    paired = octaves / np.maximum(bass_level, 0.65 * mid_level + 1e-8)
+    octave_support = _octave_support(bass, paired, noise, in_key)
+    # A lead can sustain a major seventh without the accompaniment playing it.
+    # Require it in the lower register with a voiced third or octave-backed root.
+    seventh = np.minimum(np.roll(anchor, -11, axis=1),
+                         np.maximum(np.roll(pad, -4, axis=1), octave_support))
+    seventh *= in_key * np.roll(in_key, -11)
+    seventh[median_filter(noise, size=25) > 0.09] = 0
+    scores = []
+    for third in (4, 3):
+        prior = 0.25 * np.roll(in_key, -third) + 0.20 * in_key
+        rhythm = (1.25 * bass + 0.75 * mids + 0.5 * np.roll(mids, -7, axis=1)
+                  + 0.45 * np.roll(mids, -third, axis=1))
+        sustained = 1.1 * anchor + 0.55 * pad + 0.65 * fifth + 0.65 * np.roll(pad, -third, axis=1)
+        # A complete triad can change above a held pedal note.
+        triad = np.minimum(np.minimum(pad, fifth), np.roll(pad, -third, axis=1))
+        clarity = np.clip((triad - 0.45) / 0.4, 0, 1)
+        pedal_support = 1.5 * clarity * (tonal & (pad.sum(axis=1) < 3.8))[:, None]
+        # A sustained major seventh over a voiced major triad can otherwise
+        # be mistaken for the third of the chord a fifth above.
+        if third == 4:
+            rhythm += 0.95 * np.minimum(bass, seventh)
+        scores.append(prior + rhythm + blend * (sustained - rhythm)
+                      + pedal_support + 1.4 * support + 2.3 * octave_support)
+    # A flattened fifth otherwise lets the minor third win as a false root.
+    # Require the bass and both upper voices, and penalize a natural fifth.
+    diminished = np.minimum.reduce([bass, np.roll(pad, -3, axis=1),
+                                     np.roll(pad, -6, axis=1)])
+    scores[1] += 5.0 * np.clip(diminished - fifth - 0.10, 0, 1)
+    evidence = np.column_stack((*scores, np.full(len(energy), 1.37)))
+    # A bass drop or drum fill may precede the next pitched attack.
+    evidence[~tonal & (bass_level[:, 0] < mid_level[:, 0] * 0.08) & (mids.sum(axis=1) > 4), 24] += 0.55
+    # Normalizing broadband noise can otherwise turn random peaks into chords.
+    diffuse = np.maximum(bass_level, mid_level)[:, 0] < 45 * energy
+    evidence[diffuse | (energy < np.where(tonal, 0.0005, 0.005)), :24] = -2
+    # Give uncertain pad transitions more time to accumulate evidence.
+    evidence /= 1 + blend
+    # Viterbi with a uniform change cost. A brief passing tone should not
+    # replace the sustained chord. Track the best predecessor in linear time.
+    cost = 6.0
+    cumulative = evidence[0].copy()
+    previous = np.empty(evidence.shape, dtype=np.int16)
+    states = np.arange(25)
+    for i in range(1, len(evidence)):
+        best = cumulative.argmax()
+        switch = cumulative[best] - cost
+        previous[i] = np.where(cumulative < switch, best, states)
+        cumulative = np.maximum(cumulative, switch) + evidence[i]
+    path = np.empty(len(evidence), dtype=np.int16)
+    path[-1] = cumulative.argmax()
+    for i in range(len(path) - 1, 0, -1):
+        path[i - 1] = previous[i, path[i]]
+    boundaries = [0, *(np.flatnonzero(np.diff(path)) + 1).tolist(), len(path)]
+    # A decaying pad can lose the vote before the next note actually starts.
+    # Snap only to a strong new attack inside the decoded segment.
+    attack = median_filter(tenor, size=(5, 1), mode="nearest")
+    for start, end in zip(boundaries[1:-1], boundaries[2:]):
+        root = path[start] % 12
+        if 24 in (path[start - 1], path[start]) or end - start < 30:
+            continue
+        if support[start:start + 25, root].max() < 0.5 or attack[start, root] >= 0.35:
+            continue
+        onset = np.flatnonzero(attack[start:start + 18, root] >= 0.55)
+        if onset.size:
+            path[start:start + onset[0]] = path[start - 1]
+    boundaries = [0, *(np.flatnonzero(np.diff(path)) + 1).tolist(), len(path)]
     events: list[dict[str, object]] = []
-    for start_sample, end_sample, frame_indices in windows:
-        rms = _window_energy(frame_rms, frame_indices)
-        if rms <= 0.005:
-            value: dict[str, object] = {"kind": "no_chord"}
-            assertion = _low_confidence(
-                "frame_rms", "linear", rms, "uncalibrated_no_chord_threshold"
-            )
-        else:
-            value, assertion = _decode_chord_value(
-                np.mean(chroma[:, frame_indices], axis=1, dtype=np.float64)
-            )
-        _append_or_extend(events, "chord", start_sample, end_sample, value, assertion)
+    for start, end in zip(boundaries, boundaries[1:]):
+        state = path[start]
+        value: dict[str, object] = {"kind": "no_chord"}
+        if state != 24:
+            value = {"kind": "chord", "root": PITCH_CLASSES[state % 12],
+                     "quality": "major" if state < 12 else "minor",
+                     "extensions": [], "additions": [], "alterations": [], "omissions": []}
+            _color_chord(value, state % 12, np.maximum(mids[start:end], bass[start:end]),
+                         seventh[start:end, state % 12])
+        mean = evidence[start:end].mean(axis=0)
+        margin = max(0.0, float(mean[state] - np.max(np.delete(mean, state))))
+        assertion = _low_confidence("accompaniment_margin", "score", margin, "uncalibrated_chord_template")
+        _append_or_extend(events, "chord", start * hop, min(end * hop, len(samples)), value, assertion)
     return events
 
 

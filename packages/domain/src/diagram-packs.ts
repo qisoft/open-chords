@@ -1,3 +1,15 @@
+// A-form shapes start on the fifth string. Negative frets are muted.
+export const fifthStringShapes = {
+  major: [-1, 0, 2, 2, 2, 0],
+  minor: [-1, 0, 2, 2, 1, 0],
+  major7: [-1, 0, 2, 1, 2, 0],
+  minor7: [-1, 0, 2, 0, 1, 0],
+  sus4: [-1, 0, 2, 2, 3, 0],
+  sevenSus4: [-1, 0, 2, 0, 3, 0],
+  dominant7: [-1, 0, 2, 0, 2, 0],
+  add9: [-1, 0, 2, 4, 2, 0],
+} as const;
+
 // Original data-only voicing packs. Standard guitar and re-entrant GCEA ukulele.
 // Frets are ordered from the lowest displayed string to the highest.
 export const stringDiagramPacks = {
@@ -10,6 +22,9 @@ export const stringDiagramPacks = {
       minor: { frets: [0, 2, 2, 0, 0, 0], barre: 0 },
       major7: { frets: [0, 2, 1, 1, 0, 0], barre: 0 },
       minor7: { frets: [0, 2, 0, 0, 0, 0], barre: 0 },
+      sus4: { frets: [0, 2, 2, 2, 0, 0], barre: 0 },
+      sevenSus4: { frets: [0, 2, 0, 2, 0, 0], barre: 0 },
+      add9: { frets: [0, 2, 4, 1, 0, 0], barre: 0 },
       dominant7: { frets: [0, 2, 0, 1, 0, 0], barre: 0 },
     },
   },
@@ -22,6 +37,9 @@ export const stringDiagramPacks = {
       minor: { frets: [0, 3, 3, 3], barre: 3 },
       major7: { frets: [0, 0, 0, 2], barre: 0 },
       minor7: { frets: [3, 3, 3, 3], barre: 3 },
+      sus4: { frets: [0, 0, 1, 3], barre: 0 },
+      sevenSus4: { frets: [0, 0, 1, 1], barre: 0 },
+      add9: { frets: [0, 2, 0, 3], barre: 0 },
       dominant7: { frets: [0, 0, 0, 1], barre: 0 },
     },
   },
@@ -40,5 +58,7 @@ export const pianoDiagramPack = {
     augmented: [0, 4, 8],
     sus2: [0, 2, 7],
     sus4: [0, 5, 7],
+    sevenSus4: [0, 5, 7, 10],
+    add9: [0, 4, 7, 14],
   },
 } as const;

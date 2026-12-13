@@ -1,5 +1,6 @@
 import { Dialog } from "@base-ui/react/dialog";
 import type { DesktopResponse, OpenChordsDesktopApi } from "@open-chords/contracts";
+import { Download, Trash2, Languages, X } from "lucide-react";
 import { useRef, useState } from "react";
 
 type Result = Extract<DesktopResponse, { type: "models.result" }>;
@@ -53,18 +54,23 @@ export function ModelPacks({ api }: { api: OpenChordsDesktopApi }) {
         if (open && !pending) void perform({ type: "status" });
       }}
     >
-      <Dialog.Trigger>Alignment packs</Dialog.Trigger>
+      <Dialog.Trigger>
+        <Languages size={16} aria-hidden="true" />
+        Alignment packs
+      </Dialog.Trigger>
       <Dialog.Portal>
         <Dialog.Backdrop className="model-packs-backdrop" />
         <Dialog.Popup className="model-packs">
           <header>
-            <Dialog.Title>Alignment language packs</Dialog.Title>
-            <Dialog.Close>Close</Dialog.Close>
+            <Dialog.Title>
+              <Languages size={22} aria-hidden="true" />
+              Alignment language packs
+            </Dialog.Title>
+            <Dialog.Close aria-label="Close">
+              <X size={18} />
+            </Dialog.Close>
           </header>
-          <p>
-            Optional English and Russian reference-lyrics alignment. Best effort for singing;
-            installing a pack does not start alignment.
-          </p>
+          <p>Choose a language for automatic word timing.</p>
           <label>
             <input
               type="checkbox"
@@ -86,23 +92,27 @@ export function ModelPacks({ api }: { api: OpenChordsDesktopApi }) {
           {result && (
             <>
               <p>
-                {result.runtime.available
-                  ? `MFA 3.4.1 runtime is included in this application: ${size(result.runtime.installedBytes)} installed · ${size(result.runtime.transferBytes)} compressed component. No additional runtime download.`
-                  : "The self-contained MFA runtime is unavailable in this build. Packs cannot be installed."}
+                {result.runtime?.available
+                  ? `MFA 3.4.1 included · ${size(result.runtime.installedBytes)} installed · ${size(result.runtime.transferBytes)} compressed.`
+                  : "Only manual timing is available in this build."}
               </p>
               {result.packs.map((pack) => {
                 const name = pack.language === "en" ? "English" : "Russian";
                 return (
-                  <section key={pack.id} aria-label={`${name} alignment pack`}>
+                  <section
+                    className="pack-card"
+                    key={pack.id}
+                    aria-label={`${name} alignment pack`}
+                  >
                     <h3>
-                      {name} MFA {pack.version}
+                      {name} · {pack.version}
                     </h3>
                     <p>
                       {size(pack.transferBytes)} download · {size(pack.installedBytes)} installed
                     </p>
-                    <p>{pack.installed ? "Installed and verified" : "Not installed"}</p>
+                    {pack.installed && <p>Installed and verified</p>}
                     <details>
-                      <summary>Source, license and exact artifacts</summary>
+                      <summary>License and file details</summary>
                       {pack.artifacts.map((artifact) => (
                         <div key={artifact.id}>
                           <p>
@@ -121,14 +131,16 @@ export function ModelPacks({ api }: { api: OpenChordsDesktopApi }) {
                         disabled={pending}
                         onClick={() => void perform({ type: "preview_removal", packId: pack.id })}
                       >
+                        <Trash2 size={16} aria-hidden="true" />
                         Review {name} removal
                       </button>
                     ) : (
                       <button
                         type="button"
-                        disabled={pending || result.offline || !result.runtime.available}
+                        disabled={pending || result.offline || !result.runtime?.available}
                         onClick={() => void perform({ type: "install", packId: pack.id })}
                       >
+                        <Download size={16} aria-hidden="true" />
                         Install {name}
                       </button>
                     )}

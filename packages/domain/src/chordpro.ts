@@ -116,7 +116,9 @@ function define({ symbol, diagram }: LeadSheetDiagram, instrument: Instrument): 
   }
   const fretted = diagram.frets.filter((fret) => fret > 0);
   const base = Math.max(...diagram.frets) > 4 ? Math.min(...fretted) : 1;
-  const frets = diagram.frets.map((fret) => String(fret === 0 ? 0 : fret - base + 1));
+  const frets = diagram.frets.map((fret) =>
+    fret < 0 ? "x" : String(fret === 0 ? 0 : fret - base + 1),
+  );
   const name = instrument === "ukulele" ? "define-ukulele" : "define";
   return `{${name}: ${symbol} base-fret ${String(base)} frets ${frets.join(" ")}}`;
 }

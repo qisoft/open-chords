@@ -13,6 +13,7 @@ import extractZip from "extract-zip";
 import { openNetworkMode } from "../../apps/desktop/src/main/network-mode.ts";
 import { openProjectLibrary } from "../../apps/desktop/src/main/project-library.ts";
 import { goldenRecords } from "../support/editor-fixture.ts";
+import { packageVersion } from "./release-manifest-file.ts";
 
 test.skip(
   process.platform !== "darwin" && process.platform !== "win32",
@@ -24,7 +25,7 @@ const archive = join(
   "out/make/zip",
   process.platform,
   process.arch,
-  `Open Chords-${process.platform}-${process.arch}-0.0.0.zip`,
+  `Open Chords-${process.platform}-${process.arch}-${packageVersion()}.zip`,
 );
 function envelope(version: string) {
   const value = ProjectEnvelopeSchema.parse(

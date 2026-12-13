@@ -17,6 +17,7 @@ import {
   parseSidecarSessionResult,
   SidecarSessionError,
 } from "../apps/desktop/src/main/sidecar-session.ts";
+import { songComparison } from "../apps/desktop/src/main/song-comparison.ts";
 
 const temporaryRoots: string[] = [];
 
@@ -138,6 +139,7 @@ describe("LocalAnalysisService", () => {
       workspaceRoot: join(root, "analysis-workspaces"),
     });
 
+    const original = await library.getSnapshot(created.projectId);
     const completed = await analysis.analyzeProject({ projectId: created.projectId, recipe });
 
     expect(completed.job.state).toBe("succeeded");
@@ -184,7 +186,35 @@ describe("LocalAnalysisService", () => {
     expect(afterReviewable?.project.analysisRevisions).toHaveLength(2);
     expect(afterReviewable?.project.activeView?.analysisRevisionId).toBe(firstRevisionId);
     expect(afterReviewable?.project.editLayers).toHaveLength(1);
+    const comparison = songComparison(
+      await library.readProject(created.projectId),
+      reviewable.job.publishedAnalysisRevisionId!,
+    );
+    expect(comparison).toContain("Input contains no measurable musical evidence");
+    expect(comparison).toContain("low confidence");
+    expect(comparison).toContain("fast");
     expect(workspaceNames.size).toBe(2);
+    await library.activateSongRevision(
+      created.projectId,
+      afterReviewable!.projectRevisionId,
+      reviewable.job.publishedAnalysisRevisionId!,
+    );
+    const switched = await library.getSnapshot(created.projectId);
+    expect(switched?.project.activeView?.analysisRevisionId).toBe(
+      reviewable.job.publishedAnalysisRevisionId,
+    );
+    await library.rollbackProject(
+      created.projectId,
+      original!.projectRevisionId,
+      switched!.projectRevisionId,
+    );
+    ids.push("attempt_restored");
+    const restored = await analysis.analyzeProject({ projectId: created.projectId, recipe });
+    expect(restored.job.state).toBe("succeeded");
+    expect(restored.attempts).toHaveLength(2);
+    expect((await library.getSnapshot(created.projectId))?.project.analysisRevisions).toHaveLength(
+      1,
+    );
     expect(await readdir(join(root, "analysis-workspaces"))).toEqual([]);
   });
 

@@ -7,7 +7,11 @@ import {
 } from "@open-chords/domain";
 import { z } from "zod";
 
-import { AlignmentActionSchema, AlignmentJobSummarySchema } from "./alignment.ts";
+import {
+  AlignmentActionSchema,
+  AlignmentJobSummarySchema,
+  KaraokeTimingSchema,
+} from "./alignment.ts";
 import {
   ArchiveImportRejectionSchema,
   ExportActionSchema,
@@ -27,11 +31,13 @@ export { DesktopMessageIdSchema } from "./identifiers.ts";
 import { LyricsCandidateSchema, LyricsSearchSchema } from "./lyrics.ts";
 import {
   ModelActionSchema,
+  FusionStatusSchema,
   ModelPackInfoSchema,
   ModelRemovalImpactSchema,
   ModelRuntimeInfoSchema,
 } from "./models.ts";
 
+export const MAX_DESKTOP_COMMAND_BYTES = 256 * 1024;
 export const DESKTOP_IPC_PROTOCOL = "open-chords/desktop-ipc";
 export const DESKTOP_IPC_VERSION = "1.0";
 export const DESKTOP_IPC_CHANNELS = {
@@ -311,6 +317,33 @@ export const DesktopResponseSchema = z.discriminatedUnion("type", [
   z.strictObject({
     ...correlatedEnvelope,
     type: z.literal("youtube.result"),
+    projectId: DesktopProjectIdSchema.optional(),
+    songStage: z.enum(["audio", "project", "chords", "lyrics"]).optional(),
+    songMessage: z.string().max(250).optional(),
+    changedAudio: z
+      .string()
+      .regex(/^sha256:[a-f0-9]{64}$/)
+      .optional(),
+    offlineMedia: z
+      .strictObject({
+        capacityBytes: z.number().int().nonnegative(),
+        reserveBytes: z.number().int().nonnegative(),
+        usedBytes: z.number().int().nonnegative(),
+        total: z.number().int().nonnegative(),
+        offset: z.number().int().nonnegative(),
+        entries: z
+          .array(
+            z.strictObject({
+              id: z.string().regex(/^cache_[a-f0-9]{32}$/),
+              sourceId: z.string().max(150),
+              bytes: z.number().int().positive(),
+              createdAt: z.string().max(50),
+            }),
+          )
+          .max(100),
+      })
+      .optional(),
+    importLogAvailable: z.boolean().optional(),
     acquisitionJobs: z.array(AcquisitionJobSummarySchema).max(100),
     offline: z.boolean(),
     sources: z.array(YouTubeSourceSummarySchema).max(100),
@@ -321,13 +354,15 @@ export const DesktopResponseSchema = z.discriminatedUnion("type", [
     type: z.literal("alignment.result"),
     projectId: DesktopProjectIdSchema,
     jobs: z.array(AlignmentJobSummarySchema).max(100),
+    karaoke: KaraokeTimingSchema.optional(),
   }),
   z.strictObject({
     ...correlatedEnvelope,
     type: z.literal("models.result"),
     offline: z.boolean(),
+    fusion: FusionStatusSchema.optional(),
     packs: z.array(ModelPackInfoSchema).max(2),
-    runtime: ModelRuntimeInfoSchema,
+    runtime: ModelRuntimeInfoSchema.optional(),
     removal: ModelRemovalImpactSchema.optional(),
   }),
   z.strictObject({
@@ -359,6 +394,7 @@ export const DesktopResponseSchema = z.discriminatedUnion("type", [
     eventSequence: z.number().int().nonnegative(),
     project: ProjectContractSchema,
     projectRevisionId: DesktopProjectRevisionIdSchema,
+    compatibility: z.enum(["read_only", "writable"]).optional(),
     type: z.literal("project.snapshot"),
   }),
   z.strictObject({
@@ -367,6 +403,10 @@ export const DesktopResponseSchema = z.discriminatedUnion("type", [
       .array(
         z.strictObject({
           compatibility: z.enum(["read_only", "writable"]),
+          title: z.string().max(500).optional(),
+          durationSeconds: z.number().nonnegative().optional(),
+          hasLyrics: z.boolean().optional(),
+          chordsReady: z.boolean().optional(),
           projectId: DesktopProjectIdSchema,
           projectRevisionId: DesktopProjectRevisionIdSchema,
         }),
@@ -434,6 +474,7 @@ export const DesktopResponseSchema = z.discriminatedUnion("type", [
     sampleRate: z.number().int().positive().max(384_000),
     startSourceSample: z.number().int().nonnegative(),
     type: z.literal("media.playback_ready"),
+    offlineVerification: z.enum(["snapshot_fingerprint", "archive_attested"]).optional(),
   }),
   z.strictObject({
     ...correlatedEnvelope,

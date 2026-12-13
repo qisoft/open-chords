@@ -4,12 +4,23 @@ import type {
   ProjectSnapshotResponse,
 } from "@open-chords/contracts";
 import { LyricsInputSchema, type LyricsInput } from "@open-chords/domain";
-import { useEffect, useRef, useState } from "react";
+import { Captions, Check, ExternalLink, Search } from "lucide-react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+
+import { songSearchTerms } from "./song-lyrics.tsx";
 
 export function LyricsSelection({
+  onDirty,
+  onSaving,
+  timingDirty,
   api,
   snapshot,
+  studio = false,
 }: {
+  onSaving: (saving: boolean) => void;
+  timingDirty: boolean;
+  onDirty: (dirty: boolean) => void;
+  studio?: boolean;
   api: OpenChordsDesktopApi;
   snapshot: ProjectSnapshotResponse;
 }) {
@@ -20,11 +31,31 @@ export function LyricsSelection({
   const [text, setText] = useState("");
   const [language, setLanguage] = useState("und");
   const [format, setFormat] = useState<LyricsInput["format"]>("text");
+  const [dirty, setDirty] = useState(false);
+  useLayoutEffect(() => {
+    onDirty(dirty);
+    return () => onDirty(false);
+  }, [dirty, onDirty]);
   const [pending, setPending] = useState(false);
+  const [sending, setSaving] = useState(false);
+  const [submitted, setSubmitted] = useState<string>();
+  const saving = sending || submitted === snapshot.projectRevisionId;
+  const [candidateLanguage, setCandidateLanguage] = useState("");
+  const override = candidateLanguage.trim() || "und";
+  const validLanguage = (value: string) =>
+    LyricsInputSchema.shape.language.safeParse(value).success;
+  const needsLanguage = (candidate: LyricsCandidate) =>
+    candidate.language === "und" || !validLanguage(candidate.language);
+  useLayoutEffect(() => {
+    onSaving(saving);
+    return () => onSaving(false);
+  }, [saving, onSaving]);
   const [status, setStatus] = useState("");
   const [offline, setOffline] = useState<boolean | null>(null);
-  const [query, setQuery] = useState("");
-  const [videoId, setVideoId] = useState("");
+  const defaults = songSearchTerms(snapshot);
+  const [query, setQuery] = useState(defaults.query);
+  const [videoId, setVideoId] = useState(defaults.videoId);
+  const searchRevision = useRef(snapshot.projectRevisionId);
   const [candidates, setCandidates] = useState<LyricsCandidate[]>([]);
   const requestVersion = useRef(0);
   useEffect(() => {
@@ -46,7 +77,9 @@ export function LyricsSelection({
     };
   }, [api]);
   async function network(action: Parameters<OpenChordsDesktopApi["lyrics"]["perform"]>[0]) {
+    if (action.type === "select") setSaving(true);
     const version = ++requestVersion.current;
+    if (action.type === "search") searchRevision.current = snapshot.projectRevisionId;
     setPending(true);
     setStatus("Loading lyrics…");
     setCandidates([]);
@@ -66,6 +99,9 @@ export function LyricsSelection({
             : "No lyrics found. You can paste your own text.",
         );
       } else if (result.projectRevisionId) {
+        if (result.projectRevisionId !== searchRevision.current)
+          setSubmitted(searchRevision.current);
+        setDirty(false);
         setStatus("Lyrics saved");
         setOpen(false);
         setText("");
@@ -74,12 +110,15 @@ export function LyricsSelection({
       if (version === requestVersion.current)
         setStatus("Lyrics unavailable. You can paste local text.");
     } finally {
-      if (version === requestVersion.current) setPending(false);
+      if (version === requestVersion.current) {
+        setPending(false);
+        setSaving(false);
+      }
     }
   }
 
   async function save() {
-    setPending(true);
+    setSaving(true);
     setStatus("Saving lyrics…");
     try {
       const result = await api.project.addLyrics({
@@ -89,13 +128,16 @@ export function LyricsSelection({
       });
       setStatus(result.type === "desktop.error" ? result.message : "Lyrics saved");
       if (result.type !== "desktop.error") {
+        if (result.projectRevisionId !== snapshot.projectRevisionId)
+          setSubmitted(snapshot.projectRevisionId);
+        setDirty(false);
         setText("");
         setOpen(false);
       }
     } catch {
       setStatus("Lyrics could not be saved. Check the text and supplied timing.");
     } finally {
-      setPending(false);
+      setSaving(false);
     }
   }
   return (
@@ -104,25 +146,28 @@ export function LyricsSelection({
         className="secondary-button"
         type="button"
         aria-expanded={open}
+        disabled={saving}
         onClick={() => {
           requestVersion.current++;
           setCandidates([]);
           setPending(false);
           void api.lyrics.perform({ type: "cancel" }).catch(() => {});
           setOpen(!open);
+          if (dirty) return;
           setText(selected?.text ?? "");
           setLanguage(selected?.language ?? "und");
           setFormat("text");
           setStatus("");
         }}
       >
+        <Captions size={16} aria-hidden="true" />
         Choose lyrics
       </button>
       <label className="offline-control">
         <input
           type="checkbox"
           checked={offline === true}
-          disabled={offline === null}
+          disabled={offline === null || saving}
           onChange={(event) => {
             const value = event.target.checked;
             setOffline(value);
@@ -133,36 +178,41 @@ export function LyricsSelection({
       </label>
       <output aria-label="Lyrics selection status">{status}</output>
       {open && (
-        <fieldset disabled={pending}>
+        <fieldset disabled={pending || saving}>
           <legend>Reference Lyrics</legend>
-          <p>
-            Paste lyrics or timed text. Corrections create a new document and retain the previous
-            version.
-          </p>
+          <p>Paste lyrics or timed text. Saving keeps earlier versions.</p>
           <label>
             Lyrics text
             <textarea
               maxLength={64000}
               value={text}
               onFocus={(event) => event.currentTarget.scrollIntoView({ block: "nearest" })}
-              onChange={(event) => setText(event.target.value)}
+              onChange={(event) => {
+                setDirty(true);
+                setText(event.target.value);
+              }}
             />
           </label>
           <label>
             Lyrics language
             <input
               maxLength={35}
-              value={language}
-              onChange={(event) => setLanguage(event.target.value)}
+              placeholder="Unspecified"
+              value={language === "und" ? "" : language}
+              onChange={(event) => {
+                setDirty(true);
+                setLanguage(event.target.value || "und");
+              }}
             />
           </label>
           <label>
             Lyrics format
             <select
               value={format}
-              onChange={(event) =>
-                setFormat(LyricsInputSchema.shape.format.parse(event.target.value))
-              }
+              onChange={(event) => {
+                setDirty(true);
+                setFormat(LyricsInputSchema.shape.format.parse(event.target.value));
+              }}
             >
               <option value="text">Plain text</option>
               <option value="lrc">LRC</option>
@@ -170,72 +220,109 @@ export function LyricsSelection({
               <option value="srt">SRT</option>
             </select>
           </label>
-          <p>
-            Imported timing uses Project Time. Provider timing uses Source Time. Untimed words
-            remain unmatched.
-          </p>
+          {!validLanguage(language) && (
+            <p role="alert">Use a language code like en or ru, or leave the language blank.</p>
+          )}
+          <p>Use LRC or WebVTT to include timestamps.</p>
           <button
             className="primary-button"
             type="button"
-            disabled={!text.trim()}
+            disabled={timingDirty || !text.trim() || !validLanguage(language)}
             onClick={() => void save()}
           >
+            <Check size={16} aria-hidden="true" />
             Save new Lyrics Document
           </button>
-          <div className="lyrics-search">
+          {timingDirty && <p>Save or reset the timing draft before replacing lyrics.</p>}
+          {dirty && (
+            <button
+              type="button"
+              onClick={() => {
+                setText(selected?.text ?? "");
+                setLanguage(selected?.language ?? "und");
+                setFormat("text");
+                setDirty(false);
+              }}
+            >
+              Discard lyrics draft
+            </button>
+          )}
+          <details open={!studio}>
+            <summary>Search for lyrics or subtitles</summary>
+            <div className="lyrics-search">
+              <label>
+                Track and artist
+                <input
+                  maxLength={200}
+                  value={query}
+                  onChange={(event) => setQuery(event.target.value)}
+                />
+              </label>
+              <button
+                type="button"
+                disabled={offline !== false || !query.trim()}
+                onClick={() =>
+                  void network({
+                    type: "search",
+                    provider: "lrclib",
+                    query,
+                    projectId: snapshot.project.id,
+                  })
+                }
+              >
+                <Search size={16} aria-hidden="true" />
+                Search LRCLIB
+              </button>
+              <button
+                type="button"
+                disabled={offline !== false || !query.trim()}
+                onClick={() => void network({ type: "open_genius", query })}
+              >
+                <ExternalLink size={16} aria-hidden="true" />
+                Open Genius search
+              </button>
+              <p>Genius opens in your browser for metadata and links only.</p>
+              <label>
+                YouTube video ID
+                <input
+                  maxLength={11}
+                  value={videoId}
+                  onChange={(event) => setVideoId(event.target.value)}
+                />
+              </label>
+              <button
+                type="button"
+                disabled={offline !== false || !/^[A-Za-z0-9_-]{11}$/.test(videoId)}
+                onClick={() =>
+                  void network({
+                    type: "search",
+                    provider: "youtube",
+                    query: videoId,
+                    projectId: snapshot.project.id,
+                  })
+                }
+              >
+                Find subtitle tracks
+              </button>
+            </div>
+          </details>
+          {candidates.some(needsLanguage) && (
             <label>
-              Track and artist
+              Language for results without a language tag
               <input
-                maxLength={200}
-                value={query}
-                onChange={(event) => setQuery(event.target.value)}
+                maxLength={35}
+                placeholder="Auto-detect"
+                value={candidateLanguage}
+                aria-invalid={!validLanguage(override)}
+                onChange={(event) => setCandidateLanguage(event.target.value)}
               />
+              {!validLanguage(override) && (
+                <span role="alert">
+                  Use a language code like en or ru, or leave blank for auto-detection.
+                </span>
+              )}
             </label>
-            <button
-              type="button"
-              disabled={offline !== false || !query.trim()}
-              onClick={() =>
-                void network({
-                  type: "search",
-                  provider: "lrclib",
-                  query,
-                  projectId: snapshot.project.id,
-                })
-              }
-            >
-              Search LRCLIB
-            </button>
-            <button
-              type="button"
-              disabled={offline !== false || !query.trim()}
-              onClick={() => void network({ type: "open_genius", query })}
-            >
-              Open Genius search
-            </button>
-            <p>Genius opens in your browser for metadata and links only.</p>
-            <label>
-              YouTube video ID
-              <input
-                maxLength={11}
-                value={videoId}
-                onChange={(event) => setVideoId(event.target.value)}
-              />
-            </label>
-            <button
-              type="button"
-              disabled={offline !== false || !/^[A-Za-z0-9_-]{11}$/.test(videoId)}
-              onClick={() =>
-                void network({
-                  type: "search",
-                  provider: "youtube",
-                  query: videoId,
-                  projectId: snapshot.project.id,
-                })
-              }
-            >
-              Find subtitle tracks
-            </button>
-          </div>
+          )}
           {candidates.length > 0 && (
             <ul aria-label="Lyrics candidates">
               {candidates.map((candidate) => (
@@ -245,13 +332,16 @@ export function LyricsSelection({
                   </span>
                   <button
                     type="button"
+                    disabled={
+                      dirty || timingDirty || (needsLanguage(candidate) && !validLanguage(override))
+                    }
                     onClick={() =>
                       void network({
                         type: "select",
                         candidateId: candidate.id,
                         projectId: snapshot.project.id,
-                        expectedProjectRevisionId: snapshot.projectRevisionId,
-                        language: candidate.language === "und" ? language : candidate.language,
+                        expectedProjectRevisionId: searchRevision.current,
+                        language: needsLanguage(candidate) ? override : candidate.language,
                       })
                     }
                   >
@@ -265,7 +355,9 @@ export function LyricsSelection({
       )}
       {selected && (
         <p className="lyrics-provenance">
-          {selected.provenance.provider} · {selected.language} · {selected.suppliedTimingKind}
+          {selected.provenance.provider} ·{" "}
+          {selected.language === "und" ? "Language unknown" : selected.language} ·{" "}
+          {selected.suppliedTimingKind}
           {selected.attribution.length > 0 ? ` · ${selected.attribution.join(" · ")}` : ""}
           {selected.notices.length > 0 ? ` · ${selected.notices.join(" · ")}` : ""}
         </p>

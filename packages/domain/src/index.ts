@@ -1,5 +1,7 @@
 import { resolvePracticeLoop } from "./practice.ts";
 export {
+  alignmentLanguage,
+  isLyricAnnotation,
   AlignmentRecipeSchema,
   AlignmentProvenanceSchema,
   LyricsAnchorSchema,
@@ -130,3 +132,6 @@ export {
   type LyricsInput,
   type LyricsOrigin,
 } from "./lyrics.ts";
+
+export { mergeWordTiming, type TimingLine } from "./merge-word-timing.ts";
+export { detectAttacks, previewLine, type Attack } from "./acoustic-cues.ts";

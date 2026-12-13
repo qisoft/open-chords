@@ -81,6 +81,12 @@ test("a durable local-media Project reopens into the centered workspace and play
   const application = await launch(userDataDirectory);
   try {
     const page = await application.firstWindow();
+    // Keep the sample-to-pixel scale stable while macOS arranges new windows.
+    await application.evaluate(({ BrowserWindow }) =>
+      BrowserWindow.getAllWindows()[0]!.setResizable(false),
+    );
+    await page.setViewportSize({ width: 1080, height: 800 });
+    await page.locator(".song-entry").first().click();
     await page.emulateMedia({ reducedMotion: "no-preference" });
     await expect(page.getByRole("heading", { name: "Local Project" })).toBeVisible();
     await expect(page).toHaveTitle(/project_.+ · Local Project · Open Chords/);
@@ -110,7 +116,7 @@ test("a durable local-media Project reopens into the centered workspace and play
     await position.focus();
     await position.press("Home");
 
-    const play = page.getByRole("button", { name: "Play" });
+    const play = page.getByRole("button", { name: "Play", exact: true });
     await expect(play).toBeEnabled();
     await expect(page.getByRole("button", { name: "Set loop from selection" })).toBeDisabled();
     await play.hover();
@@ -127,10 +133,12 @@ test("a durable local-media Project reopens into the centered workspace and play
     await play.click();
     await expect(page.getByRole("button", { name: "Pause" })).toBeVisible();
     await expect.poll(() => page.locator(".timeline-track").getAttribute("style")).not.toBe(before);
-    await expect(page.getByRole("button", { name: "Play" })).toBeVisible({ timeout: 3_000 });
+    await expect(page.getByRole("button", { name: "Play", exact: true })).toBeVisible({
+      timeout: 3_000,
+    });
     await expect(page.getByRole("status", { name: "Current Project Time" })).toHaveText("0:01");
     const endPosition = await page.locator(".timeline-track").getAttribute("style");
-    await page.getByRole("button", { name: "Play" }).click();
+    await page.getByRole("button", { name: "Play", exact: true }).click();
     await expect(page.getByRole("button", { name: "Pause" })).toBeVisible();
     await expect
       .poll(() => page.locator(".timeline-track").getAttribute("style"))
@@ -140,7 +148,7 @@ test("a durable local-media Project reopens into the centered workspace and play
     await position.focus();
     await position.press("Home");
     const reducedStart = await page.locator(".timeline-track").getAttribute("style");
-    await page.getByRole("button", { name: "Play" }).click();
+    await page.getByRole("button", { name: "Play", exact: true }).click();
     await expect.poll(async () => Number(await position.inputValue())).toBeGreaterThan(12000);
     await expect(page.locator(".timeline-track")).toHaveAttribute("style", reducedStart!);
     await expect(position).toHaveAttribute("aria-valuetext", /of 1.00 seconds/);
@@ -152,7 +160,7 @@ test("a durable local-media Project reopens into the centered workspace and play
         value: () => Promise.reject(new DOMException("Playback blocked", "NotAllowedError")),
       });
     });
-    await page.getByRole("button", { name: "Play" }).click();
+    await page.getByRole("button", { name: "Play", exact: true }).click();
     await expect(page.getByRole("alert")).toContainText(
       "Playback could not start. Check the verified Source.",
     );
@@ -191,6 +199,7 @@ test("a low-confidence chord can be reviewed without changing its value and undo
   const application = await launch(stateRoot);
   try {
     const page = await application.firstWindow();
+    await page.locator(".song-entry").first().click();
     await page.getByRole("button", { name: "Edit chords", exact: true }).click();
     const editor = page.getByRole("region", { name: "Chord Editor" });
     await editor
@@ -235,7 +244,11 @@ test("an external committed revision invalidates an open draft even after draft 
   const application = await launch(stateRoot);
   try {
     const page = await application.firstWindow();
-    await page.setViewportSize({ width: 1080, height: 900 });
+    await page.locator(".song-entry").first().click();
+    await application.evaluate(({ BrowserWindow }) =>
+      BrowserWindow.getAllWindows()[0]!.setResizable(false),
+    );
+    await page.setViewportSize({ width: 1080, height: 800 });
     await page.getByRole("button", { name: "Edit chords", exact: true }).click();
     const editor = page.getByRole("region", { name: "Chord Editor" });
     await editor.getByRole("button", { name: "Choose chord" }).first().click();
@@ -272,6 +285,9 @@ test("an external committed revision invalidates an open draft even after draft 
     await expect(cancel).toBeFocused();
     await expect(cancel).toBeInViewport({ ratio: 1 });
     await expect(editor.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
+    await page.getByRole("button", { name: "Song player", exact: true }).click();
+    await page.getByRole("button", { name: "Keep editing", exact: true }).click();
+    await expect(editor).toBeVisible();
     await editor.getByRole("button", { name: "Reset draft", exact: true }).click();
     await expect(staleAlert).toBeVisible();
     await editor.getByRole("button", { name: "Cancel", exact: true }).click();
@@ -301,6 +317,7 @@ test("review mappings retain conflicts until every event is explicitly matched",
   const application = await launch(stateRoot);
   try {
     const page = await application.firstWindow();
+    await page.locator(".song-entry").first().click();
     await page
       .getByRole("button", { name: "Review edits on another analysis", exact: true })
       .click();
@@ -338,6 +355,7 @@ test("editor reorders first and last events with keyboard and pointer without ov
   const application = await launch(stateRoot);
   try {
     const page = await application.firstWindow();
+    await page.locator(".song-entry").first().click();
     const opener = page.getByRole("button", { name: "Edit chords", exact: true });
     await opener.click();
     const editor = page.getByRole("region", { name: "Chord Editor" });
@@ -361,20 +379,16 @@ test("editor reorders first and last events with keyboard and pointer without ov
     await first.getByLabel("Move target").selectOption("chord_c_sharp");
     await first.getByRole("button", { name: "Move before", exact: true }).click();
     await expect.poll(ids).toEqual(["chord_am7_e", "chord_c_sharp", "chord_n", "chord_g7"]);
-    await page.setViewportSize({ width: 1800, height: 900 });
+    await page.setViewportSize({ width: 900, height: 720 });
     const source = first.getByRole("button", { name: "Drag chord", exact: true });
     const last = editor.locator('[data-event-id="chord_g7"]');
-    const sourceBox = (await source.boundingBox())!;
-    const targetBox = (await last.boundingBox())!;
-    await page.mouse.move(sourceBox.x + sourceBox.width / 2, sourceBox.y + sourceBox.height / 2);
+    await source.hover({ position: { x: 6, y: 12 } });
     await page.mouse.down();
-    await page.mouse.move(
-      sourceBox.x + sourceBox.width / 2 + 10,
-      sourceBox.y + sourceBox.height / 2,
-      { steps: 3 },
-    );
-    await page.mouse.move(targetBox.x + targetBox.width - 20, targetBox.y + 30, { steps: 6 });
-    await page.mouse.move(targetBox.x + targetBox.width - 19, targetBox.y + 30);
+    await source.hover({ position: { x: 18, y: 12 } });
+    await last.scrollIntoViewIfNeeded();
+    const targetWidth = (await last.boundingBox())!.width;
+    await last.hover({ position: { x: targetWidth - 20, y: 30 } });
+    await last.hover({ position: { x: targetWidth - 19, y: 30 } });
     await expect(last).toHaveAttribute("data-drop-side", "after");
     await expect(last.locator(".drop-indicator")).toHaveText("Insert after");
     await page.mouse.up();
@@ -417,6 +431,7 @@ test("editor Save, Cancel, draft Reset and durable history stay separate", async
   const application = await launch(stateRoot);
   try {
     const page = await application.firstWindow();
+    await page.locator(".song-entry").first().click();
     await page.setViewportSize({ width: 1400, height: 1100 });
     const opener = page.getByRole("button", { name: "Edit chords", exact: true });
     await expect(opener).toBeVisible();
@@ -484,6 +499,7 @@ test("selection and persistent loop remain independent in the deterministic fixt
   const application = await launch(userDataDirectory);
   try {
     const page = await application.firstWindow();
+    await page.locator(".song-entry").first().click();
     const pickup = page.getByRole("button", { name: /Pickup, 4\/4/ });
     const complete = page.getByRole("button", { name: /Complete, 3\/4/ });
     await expect(pickup).toBeVisible();
@@ -600,6 +616,7 @@ test("selection and persistent loop remain independent in the deterministic fixt
 
     await rejectPlaybackRequests(application);
     await page.reload();
+    await page.locator(".song-entry").first().click();
     await expect(page.getByRole("alert")).toContainText(
       "Could not prepare the verified Source for playback.",
     );
@@ -822,6 +839,7 @@ test("profile committed timeline density before choosing virtualization", async 
     const application = await launch(stateRoot);
     try {
       const page = await application.firstWindow();
+      await page.locator(".song-entry").first().click();
       try {
         await expect(
           page.getByRole("slider", { name: "Project position", exact: true }),
@@ -848,13 +866,23 @@ test("profile committed timeline density before choosing virtualization", async 
       await session.send("Accessibility.enable");
       const accessibility = await session.send("Accessibility.getFullAXTree");
       const versions = await application.evaluate(() => process.versions);
-      const geometry = await page.locator(".timeline-viewport").evaluate((viewport) => ({
-        width: viewport.clientWidth,
-        bar: viewport.querySelector(".timeline-region")!.getBoundingClientRect().width,
-        chord: viewport.querySelector(".timeline-chord")!.getBoundingClientRect().width,
-      }));
-      expect(geometry.bar).toBeCloseTo(geometry.width / (count / 4), 1);
-      expect(geometry.chord).toBeCloseTo(geometry.width / count, 1);
+      const zoom = page.getByRole("slider", { name: "Timeline zoom", exact: true });
+      const initialZoom = Number(await zoom.inputValue());
+      const viewport = page.locator(".timeline-viewport");
+      for (const scale of [initialZoom, 1]) {
+        if (scale !== initialZoom) await zoom.fill(String(scale));
+        await expect(async () => {
+          const geometry = await viewport.evaluate((element) => ({
+            width: element.clientWidth,
+            track: element.querySelector(".timeline-track")!.getBoundingClientRect().width,
+            bar: element.querySelector(".timeline-region")!.getBoundingClientRect().width,
+            chord: element.querySelector(".timeline-chord")!.getBoundingClientRect().width,
+          }));
+          expect(geometry.track).toBeCloseTo(geometry.width * scale, 1);
+          expect(geometry.bar).toBeCloseTo(geometry.track / (count / 4), 1);
+          expect(geometry.chord).toBeCloseTo(geometry.track / count, 1);
+        }).toPass({ timeout: 5000 });
+      }
       const measurement = await page.evaluate(async () => {
         const input = document.querySelector<HTMLInputElement>('[aria-label="Project position"]')!;
         const descriptor = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!;
@@ -949,6 +977,7 @@ test("lyrics follow stays inside its viewport and manual scrolling retains focus
   const application = await launch(stateRoot);
   try {
     const page = await application.firstWindow();
+    await page.locator(".song-entry").first().click();
     await page.emulateMedia({ reducedMotion: "reduce" });
     const viewport = page.getByRole("region", { name: "Lyrics viewport" });
     const position = page.getByRole("slider", { name: "Project position", exact: true });
@@ -1024,6 +1053,7 @@ test("practice settings and explicit loops survive reopening without following s
   let application = await launch(stateRoot);
   try {
     let page = await application.firstWindow();
+    await page.locator(".song-entry").first().click();
     await expect(page.getByRole("heading", { name: "Musical timeline" })).toBeVisible();
     await page.getByRole("button", { name: "Set loop from selection" }).click();
     await expect(page.locator(".loop-status")).toContainText("Pickup");
@@ -1041,6 +1071,7 @@ test("practice settings and explicit loops survive reopening without following s
     await application.close();
     application = await launch(stateRoot);
     page = await application.firstWindow();
+    await page.locator(".song-entry").first().click();
     await expect(page.locator(".loop-status")).toContainText("Pickup");
     await expect(page.getByRole("combobox", { name: "Playback speed" })).toHaveValue("0.75");
     await page.getByRole("combobox", { name: "Transpose" }).selectOption("-2");
@@ -1057,6 +1088,7 @@ test("practice settings and explicit loops survive reopening without following s
 });
 
 test("practice Play starts at the loop boundary and count-in is cancellable by keyboard", async () => {
+  test.setTimeout(60_000);
   const stateRoot = await realpath(await mkdtemp(join(tmpdir(), "open-chords-practice-play-")));
   const library = await openProjectLibrary({ stateRoot });
   const mediaPath = join(stateRoot, "practice.wav");
@@ -1110,12 +1142,44 @@ test("practice Play starts at the loop boundary and count-in is cancellable by k
   const application = await launch(stateRoot);
   try {
     const page = await application.firstWindow();
+    await page.locator(".song-entry").first().click();
     await expect(page.getByText("Verified local playback", { exact: true })).toBeVisible();
-    await page.getByRole("button", { name: "YouTube source", exact: true }).click();
-    const sourceDialog = page.getByRole("dialog", { name: "YouTube source", exact: true });
-    await sourceDialog.focus();
-    await sourceDialog.press("Space");
+    await page.getByRole("button", { name: "Song player", exact: true }).click();
+    const karaoke = page.getByRole("button", { name: "Karaoke", exact: true });
+    await karaoke.click();
+    await karaoke.focus();
+    await page.keyboard.press("Space");
+    await expect(page.getByRole("button", { name: "Pause", exact: true })).toBeVisible();
+    await page.keyboard.press("Space");
+    await expect(karaoke).toHaveAttribute("aria-pressed", "true");
+    await page.keyboard.press("g");
+    await expect(page.getByRole("complementary", { name: "Chord shapes" })).toBeVisible();
     await page.keyboard.press("Escape");
+    await expect(karaoke).toHaveAttribute("aria-pressed", "true");
+    await page.keyboard.press("ArrowDown");
+    await expect(page.getByRole("slider", { name: "Volume" })).toHaveValue("95");
+    await page.keyboard.press("ArrowRight");
+    await expect
+      .poll(async () => Number(await page.getByLabel("Song position").inputValue()))
+      .toBeGreaterThanOrEqual(5);
+    await page.keyboard.press("Shift+ArrowUp");
+    await page.keyboard.press("Shift+ArrowRight");
+    await expect(page.getByLabel("Playback speed")).toHaveValue("1.25");
+    await expect(page.getByLabel("Reset transposition")).toContainText("+1 st");
+    await page.keyboard.press("Shift+ArrowDown");
+    await page.keyboard.press("Shift+ArrowLeft");
+    await expect(page.getByLabel("Playback speed")).toHaveValue("1");
+    await page.keyboard.press("k");
+    await expect(karaoke).toHaveAttribute("aria-pressed", "false");
+    const viewport = page.getByRole("region", { name: "Lyrics viewport" });
+    await viewport.press("ArrowDown");
+    await viewport.press("Space");
+    await expect(page.getByRole("slider", { name: "Volume" })).toHaveValue("95");
+    await expect(page.getByRole("button", { name: "Play", exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "Edit & practice" }).click();
+    const songUrl = page.getByLabel("YouTube video URL");
+    await songUrl.focus();
+    await songUrl.press("Space");
     expect(
       await page
         .locator("main.workspace audio")
@@ -1131,6 +1195,17 @@ test("practice Play starts at the loop boundary and count-in is cancellable by k
     await expect(page.getByRole("checkbox", { name: "Metronome", exact: true })).toBeChecked();
     await page.evaluate(() => {
       const stops: number[] = [];
+      // oxlint-disable-next-line typescript/unbound-method -- Observe the real output gain without replacing the audio graph.
+      const connect = GainNode.prototype.connect;
+      const outputs: GainNode[] = [];
+      Object.defineProperty(window, "practiceOutputs", { value: outputs });
+      Object.defineProperty(GainNode.prototype, "connect", {
+        configurable: true,
+        value: function (this: GainNode, ...args: unknown[]) {
+          if (args[0] instanceof AudioDestinationNode) outputs.push(this);
+          return Reflect.apply(connect, this, args);
+        },
+      });
       Object.defineProperty(window, "practiceAudioStops", { value: stops, configurable: true });
       // oxlint-disable-next-line typescript/unbound-method -- The native prototype method is deliberately rebound with call(this) below.
       const create = AudioContext.prototype.createOscillator;
@@ -1155,6 +1230,15 @@ test("practice Play starts at the loop boundary and count-in is cancellable by k
       return Object.getOwnPropertyDescriptor(window, "practiceAudioStops")?.value;
     });
     expect(scheduledStops).toEqual([1, 1, 1]);
+    const outputLevel = () =>
+      page.evaluate(() => {
+        const outputs: GainNode[] = Object.getOwnPropertyDescriptor(
+          window,
+          "practiceOutputs",
+        )?.value;
+        return outputs.map((node) => Math.round(node.gain.value * 100));
+      });
+    expect(await outputLevel()).toEqual([95]);
     await page.locator("main.workspace").focus();
     await page.locator("main.workspace").press("Space");
     await expect(page.getByRole("button", { name: "Play", exact: true })).toBeVisible();
@@ -1173,6 +1257,25 @@ test("practice Play starts at the loop boundary and count-in is cancellable by k
       timeout: 10000,
     });
     await page.getByRole("button", { name: "Pause", exact: true }).click();
+    await page.getByRole("button", { name: "Song player", exact: true }).click();
+    await page.getByRole("button", { name: "Mute", exact: true }).click();
+    await expect.poll(outputLevel).toEqual([0]);
+    await page.getByRole("button", { name: "Play", exact: true }).click();
+    await expect(page.getByRole("button", { name: "Cancel count-in" })).toBeVisible();
+    await page.getByLabel("Song position").fill("1");
+    await expect(page.getByRole("button", { name: "Play", exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "Edit & practice" }).click();
+    await page.getByRole("button", { name: "Song player", exact: true }).click();
+    await page.getByRole("button", { name: "Unmute", exact: true }).click();
+    await expect.poll(outputLevel).toEqual([95]);
+    await karaoke.click();
+    const size = page.viewportSize();
+    await page.setViewportSize({ width: 490, height: 760 });
+    await page.locator(".sync-words").click();
+    await expect(page.getByRole("dialog", { name: "Word timing" })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await page.setViewportSize(size ?? { width: 1280, height: 800 });
+    await page.getByRole("button", { name: "Edit & practice" }).click();
     await page.getByRole("combobox", { name: "Count-in" }).selectOption("0");
     await expect(page.getByRole("combobox", { name: "Count-in" })).toHaveValue("0");
     const position = page.getByRole("slider", { name: "Project position", exact: true });
@@ -1183,6 +1286,15 @@ test("practice Play starts at the loop boundary and count-in is cancellable by k
     await page.getByRole("button", { name: "Pause", exact: true }).click();
     expect(Number(await position.inputValue())).toBeGreaterThanOrEqual(96000);
     expect(Number(await position.inputValue())).toBeLessThan(144000);
+    for (const kind of ["Bar", "Chord"]) {
+      const pair = page.getByRole("group", { name: kind + " navigation", exact: true });
+      await expect(pair.getByRole("button")).toHaveCount(2);
+      for (const direction of ["Previous", "Next"]) {
+        await expect(
+          pair.getByRole("button", { name: direction + " " + kind.toLowerCase(), exact: true }),
+        ).toBeVisible();
+      }
+    }
     await page.getByRole("button", { name: "Next chord", exact: true }).click();
     await expect(position).toHaveValue("240000");
     await page.getByRole("checkbox", { name: "Timeline autoscroll" }).click();
@@ -1235,6 +1347,75 @@ test("practice Play starts at the loop boundary and count-in is cancellable by k
   }
 });
 
+test("provider language validation keeps search results available", async () => {
+  const stateRoot = await realpath(await mkdtemp(join(tmpdir(), "oc-candidate-")));
+  const library = await openProjectLibrary({ stateRoot });
+  const envelope = ProjectEnvelopeSchema.parse(
+    JSON.parse(
+      readFileSync(
+        join(repositoryRoot, "packages/testkit/contracts/v1/valid/project-envelope.json"),
+        "utf8",
+      ),
+    ),
+  );
+  await library.createProject({ envelope, records: goldenRecords() });
+  const application = await launch(stateRoot);
+  try {
+    const page = await application.firstWindow();
+    await application.evaluate(({ ipcMain }, channel) => {
+      ipcMain.removeHandler(channel);
+      ipcMain.handle(
+        channel,
+        (_, command: { action: { type: string; language?: string }; type: string }) => {
+          const { action, ...rest } = command;
+          if (action.type === "select")
+            Object.defineProperty(globalThis, "selectedLanguage", {
+              value: action.language,
+              configurable: true,
+            });
+          return {
+            ...rest,
+            type: "lyrics.result",
+            offline: false,
+            ...(action.type === "search"
+              ? {
+                  candidates: [
+                    {
+                      id: "candidate_" + "a".repeat(32),
+                      label: "Song",
+                      provider: "lrclib",
+                      language: "und",
+                      timingKind: "line",
+                    },
+                  ],
+                }
+              : {}),
+          };
+        },
+      );
+    }, DESKTOP_IPC_CHANNELS.lyricsPerform);
+    await page.locator(".song-entry").first().click();
+    await page.getByRole("button", { name: "Choose lyrics" }).click();
+    await page.getByLabel("Track and artist").fill("Artist Song");
+    for (const code of ["ru", ""]) {
+      await page.getByRole("button", { name: "Search LRCLIB" }).click();
+      const field = page.getByLabel("Language for results");
+      const choose = page.getByRole("button", { name: "Use Song" });
+      await field.fill("English");
+      await expect(choose).toBeDisabled();
+      await expect(page.getByText(/leave blank for auto-detection/)).toBeVisible();
+      await field.fill(code);
+      await choose.click();
+      await expect
+        .poll(() => application.evaluate(() => Reflect.get(globalThis, "selectedLanguage")))
+        .toBe(code || "und");
+    }
+  } finally {
+    await application.close();
+    await rm(stateRoot, { recursive: true, force: true });
+  }
+});
+
 test("lyrics text selection and correction persist through the actual desktop capability", async () => {
   const stateRoot = await realpath(await mkdtemp(join(tmpdir(), "open-chords-lyrics-ui-")));
   const library = await openProjectLibrary({ stateRoot });
@@ -1250,20 +1431,51 @@ test("lyrics text selection and correction persist through the actual desktop ca
   let application = await launch(stateRoot);
   try {
     let page = await application.firstWindow();
+    await page.locator(".song-entry").first().click();
     await page.getByRole("button", { name: "Choose lyrics" }).click();
     await page.getByRole("checkbox", { name: "Offline Mode" }).check();
     await expect(page.getByRole("button", { name: "Search LRCLIB" })).toBeDisabled();
     await page
       .getByRole("textbox", { name: "Lyrics text" })
       .fill("Only these words\nOnly these words");
+    await page.getByRole("button", { name: "Library", exact: true }).click();
+    await page.getByRole("button", { name: "Keep editing", exact: true }).click();
+    await expect(page.getByRole("textbox", { name: "Lyrics text" })).toHaveValue(
+      "Only these words\nOnly these words",
+    );
+    // Hold the first change notification until the mutation has been acknowledged.
+    await application.evaluate(({ BrowserWindow }, channel) => {
+      const contents = BrowserWindow.getAllWindows()[0]!.webContents;
+      const send = contents.send.bind(contents);
+      contents.send = (name, ...args: unknown[]) => {
+        if (name === channel) {
+          contents.send = send;
+          Object.defineProperty(globalThis, "resumeLyricsEvent", {
+            value: () => send(name, ...args),
+            configurable: true,
+          });
+          return;
+        }
+        send(name, ...args);
+      };
+    }, DESKTOP_IPC_CHANNELS.projectChanged);
     await page.getByRole("button", { name: "Save new Lyrics Document" }).click();
     await expect(page.getByRole("status", { name: "Lyrics selection status" })).toHaveText(
       "Lyrics saved",
     );
+    await expect(page.locator(".lyrics-controls .lyrics-timing")).toHaveAttribute("inert", "");
+    await expect(page.getByRole("button", { name: "Choose lyrics" })).toBeDisabled();
+    await application.evaluate(() => {
+      const resume: unknown = Reflect.get(globalThis, "resumeLyricsEvent");
+      if (typeof resume !== "function") throw Error("Missing lyrics event");
+      resume();
+    });
     await expect(page.locator(".lyrics-viewport")).toContainText("Only these words");
+    await expect(page.locator(".lyrics-controls .lyrics-timing")).not.toHaveAttribute("inert", "");
     await application.close();
     application = await launch(stateRoot);
     page = await application.firstWindow();
+    await page.locator(".song-entry").first().click();
     await expect(page.locator(".lyrics-viewport")).toContainText("Only these words");
     await expect(page.getByRole("checkbox", { name: "Offline Mode" })).toBeChecked();
     await page.getByRole("button", { name: "Choose lyrics" }).click();
@@ -1303,6 +1515,7 @@ test("lyric timing corrections use distinct occurrences and durable Undo/Redo wi
   let application = await launch(stateRoot);
   try {
     let page = await application.firstWindow();
+    await page.locator(".song-entry").first().click();
     await page.getByRole("button", { name: "Lyrics timing" }).click();
     const panel = page.getByRole("region", { name: "Lyrics timing correction" });
     await expect(panel.getByText(/^Word coverage: \d+\/\d+$/)).toBeVisible();
@@ -1318,6 +1531,16 @@ test("lyric timing corrections use distinct occurrences and durable Undo/Redo wi
       "user_marked_unmatched",
     );
     await panel.getByLabel("Start seconds").fill("0.05");
+    await page.getByRole("button", { name: "Choose lyrics" }).click();
+    await expect(page.getByRole("button", { name: "Save new Lyrics Document" })).toBeDisabled();
+    await page.getByRole("textbox", { name: "Lyrics text" }).fill("Manual draft");
+    await page.getByRole("button", { name: "Discard lyrics draft" }).click();
+    await expect(page.getByRole("textbox", { name: "Lyrics text" })).not.toHaveValue(
+      "Manual draft",
+    );
+    await page.getByRole("button", { name: "Song player", exact: true }).click();
+    await page.getByRole("button", { name: "Keep editing", exact: true }).click();
+    await expect(panel.getByLabel("Start seconds")).toHaveValue("0.05");
     await expect(panel.getByRole("button", { name: "Save timing", exact: true })).toBeDisabled();
     await expect(panel.getByRole("button", { name: "Mark untimed", exact: true })).toBeDisabled();
     await panel.getByRole("button", { name: "Reset timing draft" }).click();
@@ -1332,6 +1555,7 @@ test("lyric timing corrections use distinct occurrences and durable Undo/Redo wi
     await application.close();
     application = await launch(stateRoot);
     page = await application.firstWindow();
+    await page.locator(".song-entry").first().click();
     const saved = await page.evaluate(() =>
       window.openChords!.project.getSnapshot("project_golden"),
     );
@@ -1371,6 +1595,7 @@ test("untimed lyric anchor drafts reset when the Analysis Revision changes", asy
   const application = await launch(stateRoot);
   try {
     const page = await application.firstWindow();
+    await page.locator(".song-entry").first().click();
     await page.getByRole("button", { name: "Lyrics timing", exact: true }).click();
     const panel = page.getByRole("region", { name: "Lyrics timing correction" });
     await panel.getByLabel("First anchor word").selectOption({ index: 1 });
@@ -1424,6 +1649,7 @@ for (const failure of ["response", "rejection"] as const) {
     const application = await launch(stateRoot);
     try {
       const page = await application.firstWindow();
+      await page.locator(".song-entry").first().click();
       await expect(page.getByRole("heading", { name: "Musical timeline" })).toBeVisible();
       // Inject the response at the native IPC boundary; local Project mutations retain real main ownership.
       await application.evaluate(({ ipcMain }, mode) => {
@@ -1446,6 +1672,7 @@ for (const failure of ["response", "rejection"] as const) {
       await application.evaluate(async ({ BrowserWindow }) => {
         await BrowserWindow.getAllWindows()[0]!.loadURL("open-chords://app/index.html");
       });
+      await page.locator(".song-entry").first().click();
       await expect(page.getByRole("status", { name: "Lyrics selection status" })).toContainText(
         "Lyrics discovery is unavailable",
       );
@@ -1469,6 +1696,7 @@ test("alignment packs disclose exact EN/RU sizes and share Offline Mode without 
   const application = await launch(userDataDirectory);
   try {
     const page = await application.firstWindow();
+    await page.getByText("Settings", { exact: true }).click();
     await page.getByRole("button", { name: "Alignment packs", exact: true }).click();
     await expect(page.getByRole("heading", { name: "Alignment language packs" })).toBeVisible();
     await expect(

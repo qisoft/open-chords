@@ -216,3 +216,26 @@ it("accepts a final empty LRC boundary exactly at the Project end", () => {
   ).toMatchObject([{ startSample: 4800, endSample: 48000 }]);
   expect(() => parseProjectContract(project)).not.toThrow();
 });
+
+it("retains explicit word offsets across repeated words and source crops without timing phrases", () => {
+  const project = addLyricsDocument(
+    fixture(),
+    {
+      text: "00:00:00.100 --> 00:00:00.900\n<00:00:00.120>go <00:00:00.300>go <00:00:00.500>two words\n\n00:00:00.900 --> 00:00:01.100\n<00:00:00.950>stop",
+      format: "vtt",
+      language: "en",
+    },
+    "lyrics_precise",
+    undefined,
+    4800,
+  );
+  expect(project.lyricsDocuments.at(-1)?.text).toBe("go go two words\nstop");
+  expect(project.lyricsAlignments.at(-1)?.occurrences.map((x) => x.timing)).toMatchObject([
+    { state: "matched", startSample: 960, endSample: 9600 },
+    { state: "matched", startSample: 9600, endSample: 19200 },
+    { state: "unmatched" },
+    { state: "unmatched" },
+    { state: "matched", startSample: 40800, endSample: 48000 },
+  ]);
+  expect(() => parseProjectContract(project)).not.toThrow();
+});

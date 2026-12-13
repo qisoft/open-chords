@@ -1,36 +1,11 @@
-export function canonicalYouTubeSource(input: string) {
-  if (input.length > 4096) throw new Error("Enter a supported YouTube video URL");
-  let url: URL;
-  try {
-    url = new URL(input);
-  } catch {
-    throw new Error("Enter a supported YouTube video URL");
-  }
-  if (
-    url.protocol !== "https:" ||
-    url.username ||
-    url.password ||
-    url.port ||
-    !["youtube.com", "www.youtube.com", "m.youtube.com", "youtu.be"].includes(url.hostname)
-  )
-    throw new Error("Enter a supported YouTube video URL");
-  const videoId =
-    url.hostname === "youtu.be"
-      ? url.pathname.slice(1)
-      : url.pathname === "/watch"
-        ? url.searchParams.getAll("v").length === 1
-          ? url.searchParams.get("v")
-          : null
-        : /^\/(shorts|embed|live)\/[A-Za-z0-9_-]{11}$/.test(url.pathname)
-          ? url.pathname.split("/")[2]
-          : null;
-  if (!videoId || !/^[A-Za-z0-9_-]{11}$/.test(videoId))
-    throw new Error("Enter a supported YouTube video URL");
-  return {
-    canonicalUrl: `https://www.youtube.com/watch?v=${videoId}`,
-    identity: { kind: "youtube" as const, provider: "youtube" as const, videoId },
-  };
-}
+import { randomUUID } from "node:crypto";
+
+import { canonicalYouTubeSource } from "@open-chords/contracts";
+import { z } from "zod";
+
+import type { NetworkMode } from "./network-mode.ts";
+import { SourceMetadataObservationSchema } from "./project-library-records.ts";
+export { canonicalYouTubeSource };
 
 const metadataSchema = z.object({
   title: z.string().min(1).max(500),
@@ -62,14 +37,19 @@ export class YouTubeMetadata {
     this.#unsubscribe();
   }
 
-  async observe(input: string) {
+  async observe(input: string, operation?: AbortSignal) {
+    operation?.throwIfAborted();
     if (this.#closed) throw new Error("YouTube metadata is unavailable");
     const source = canonicalYouTubeSource(input);
     this.cancel();
     if (this.#network.offline) throw new Error("Offline Mode is enabled");
     const controller = new AbortController();
     this.#controller = controller;
-    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]);
+    const signal = AbortSignal.any([
+      controller.signal,
+      AbortSignal.timeout(15_000),
+      ...(operation ? [operation] : []),
+    ]);
     const url = new URL("https://www.youtube.com/oembed");
     url.searchParams.set("url", source.canonicalUrl);
     url.searchParams.set("format", "json");
@@ -122,9 +102,3 @@ export class YouTubeMetadata {
     }
   }
 }
-import { randomUUID } from "node:crypto";
-
-import { z } from "zod";
-
-import type { NetworkMode } from "./network-mode.ts";
-import { SourceMetadataObservationSchema } from "./project-library-records.ts";

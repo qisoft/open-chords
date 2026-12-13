@@ -5,10 +5,13 @@ import {
 } from "@open-chords/contracts";
 
 import { openAlignmentJobs, type AlignmentWorker } from "./alignment-jobs.ts";
+import { createKaraokeTiming, karaokeInput } from "./karaoke-timing.ts";
 import type { LocalMediaService } from "./local-media.ts";
 import type { ProjectLibrary } from "./project-library.ts";
 
 type Options = Parameters<typeof openAlignmentJobs>[0] & {
+  fusion?: import("./fusion-store.ts").FusionStore | undefined;
+  containment?: { root: string; hash: string };
   library: ProjectLibrary;
   media: LocalMediaService;
   worker: AlignmentWorker;
@@ -27,10 +30,17 @@ export class AlignmentServiceError extends Error {
 }
 export async function openAlignmentService(options: Options) {
   const jobs = await openAlignmentJobs(options);
+  const karaoke = createKaraokeTiming(
+    options.stateRoot,
+    options.media,
+    options.fusion,
+    options.containment,
+  );
   const running = new Map<string, Promise<void>>();
   const pending = new Set<string>();
   let closed = false;
   let suspended = false;
+  let generation = 0;
   function launch(jobId: string) {
     if (running.has(jobId) || pending.has(jobId)) return;
     pending.add(jobId);
@@ -83,10 +93,29 @@ export async function openAlignmentService(options: Options) {
         throw new AlignmentServiceError("busy", "Alignment is interrupted by system sleep");
       if (closed)
         throw new AlignmentServiceError("capability_unavailable", "Alignment service is closed");
+      const requested = generation;
       const action = AlignmentActionSchema.parse(raw);
       const snapshot = await options.library.getSnapshot(action.projectId);
       if (!snapshot)
         throw new AlignmentServiceError("project_not_found", "Alignment Project is unavailable");
+      if (action.type === "karaoke") {
+        const { project } = snapshot;
+        if (
+          project.activeView?.lyricsDocumentId !== action.lyricsDocumentId ||
+          project.activeView.lyricsAlignmentId !== action.alignmentId
+        )
+          throw new AlignmentServiceError("stale_revision", "The selected lyrics changed.");
+        const range = await options.library.getProjectRange(project.id);
+        const source = await options.media.getAnalysisSource(project.id);
+        if (requested !== generation || closed || suspended)
+          throw new AlignmentServiceError("busy", "Karaoke request interrupted");
+        const input =
+          range && karaokeInput(project, source.canonicalAudioFingerprint, range.startSourceSample);
+        const timing = input
+          ? await karaoke.load(input, project.id, action.retry)
+          : { state: "unavailable" as const };
+        return { projectId: project.id, jobs: [], karaoke: timing };
+      }
       if (action.type === "start") {
         if (snapshot.projectRevisionId !== action.expectedProjectRevisionId)
           throw new AlignmentServiceError(
@@ -151,18 +180,20 @@ export async function openAlignmentService(options: Options) {
       return status(action.projectId);
     },
     async dispose() {
+      generation++;
       closed = true;
       pending.clear();
       try {
-        await jobs.interrupt();
+        await Promise.all([jobs.interrupt(), karaoke.interrupt()]);
       } finally {
         await Promise.all(running.values());
       }
     },
     async setSuspended(value: boolean) {
+      generation++;
       suspended = value;
       pending.clear();
-      await jobs.interrupt();
+      await Promise.all([jobs.interrupt(), karaoke.interrupt()]);
     },
   };
 }

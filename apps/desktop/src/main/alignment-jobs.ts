@@ -7,6 +7,9 @@ import {
   canonicalSerialize,
   parseProjectContract,
   resolveLyricsAnchors,
+  alignmentLanguage,
+  materializeEffectiveTimeline,
+  type LyricsAnchor,
   type ProjectContract,
   type LyricsDocument,
   type LyricsAlignment,
@@ -62,6 +65,17 @@ const jobSchema = z.strictObject({
     .max(4),
 });
 type Job = z.infer<typeof jobSchema>;
+function publishedAlignment(project: ProjectContract, job: Job) {
+  return project.lyricsAlignments.find(
+    (item) =>
+      item.id === `alignment_${job.key.slice(7)}` &&
+      item.lyricsDocumentId === job.recipe.lyricsDocumentId &&
+      item.analysisRevisionId === job.recipe.analysisRevisionId &&
+      item.provenance?.recipeHash === job.key &&
+      hash(item.provenance.recipe) === job.key,
+  );
+}
+
 type Options = {
   stateRoot: string;
   modelStore: ModelStore;
@@ -110,6 +124,45 @@ export type AlignmentWorker = (input: {
   reportStage: (stage: NonNullable<Job["stage"]>) => Promise<void>;
 }) => Promise<unknown>;
 
+const MAX_HISTORY_BYTES = 4 * 1024 * 1024;
+const MAX_JOBS = 1000;
+// Covers timestamps, status, failure details and the deterministic alignment ID.
+const RUNNING_RESERVE = 512;
+
+function trimHistory(next: Job[], active: ReadonlyMap<string, AbortController>, preserve?: string) {
+  const serialized = canonicalSerialize(next);
+  let total = Buffer.byteLength(serialized);
+  for (const job of next) {
+    if (job.state === "queued") total += RUNNING_RESERVE;
+    if (job.state === "running") total += RUNNING_RESERVE / 2 - (job.stage?.length ?? 0);
+  }
+  if (total <= MAX_HISTORY_BYTES && next.length <= MAX_JOBS) return { next, bytes: serialized };
+  // Project revisions own published provenance. Evict old terminal history
+  // before interrupted requests which the user might still want to confirm.
+  const candidates = next.filter(
+    (job) =>
+      job.state !== "queued" &&
+      job.state !== "running" &&
+      !job.circuitOpen &&
+      !active.has(job.id) &&
+      job.id !== preserve,
+  );
+  const removed = new Set<string>();
+  for (const job of candidates.sort((a, b) => retentionPriority(a) - retentionPriority(b))) {
+    if (total <= MAX_HISTORY_BYTES && next.length - removed.size <= MAX_JOBS) break;
+    removed.add(job.id);
+    // Standalone encoding excludes outer indentation, so this is a lower bound.
+    total -= Buffer.byteLength(canonicalSerialize(job));
+  }
+  if (total > MAX_HISTORY_BYTES || next.length - removed.size > MAX_JOBS)
+    throw new Error("Alignment Job storage limit reached");
+  const kept = next.filter((job) => !removed.has(job.id));
+  return { next: kept, bytes: canonicalSerialize(kept) };
+}
+function retentionPriority(job: Job) {
+  return job.state === "awaiting_confirmation" || job.state === "retryable" ? 1 : 0;
+}
+
 export async function openAlignmentJobs(options: Options) {
   const root = join(options.stateRoot, "alignment-jobs");
   await mkdir(root, { recursive: true });
@@ -118,12 +171,12 @@ export async function openAlignmentJobs(options: Options) {
   let jobs: Job[] = [];
   try {
     const stat = await lstat(path);
-    if (!stat.isFile() || stat.size > 4 * 1024 * 1024)
+    if (!stat.isFile() || stat.size > MAX_HISTORY_BYTES)
       throw new Error("Invalid Alignment Job state");
     jobs = z
       .array(jobSchema)
-      .max(1000)
-      .parse(JSON.parse((await readBoundedFile(path, 4 * 1024 * 1024)).toString("utf8")));
+      .max(MAX_JOBS)
+      .parse(JSON.parse((await readBoundedFile(path, MAX_HISTORY_BYTES)).toString("utf8")));
     if (
       new Set(jobs.map((job) => job.id)).size !== jobs.length ||
       new Set(jobs.map((job) => job.key)).size !== jobs.length ||
@@ -150,10 +203,8 @@ export async function openAlignmentJobs(options: Options) {
     );
     return next;
   };
-  async function persist(next: Job[]) {
-    const bytes = canonicalSerialize(next);
-    if (Buffer.byteLength(bytes) > 4 * 1024 * 1024)
-      throw new Error("Alignment Job storage limit reached");
+  async function persist(input: Job[], preserve?: string) {
+    const { next, bytes } = trimHistory(input, controllers, preserve);
     const temporary = join(root, `state-${randomUUID()}.tmp`);
     try {
       const handle = await open(temporary, "wx", 0o600);
@@ -285,12 +336,7 @@ export async function openAlignmentJobs(options: Options) {
         )
           throw new Error("Alignment Job is not runnable");
         const snapshot = await dependencies.library.getSnapshot(current.recipe.projectId);
-        const published = snapshot?.project.lyricsAlignments.find(
-          (item) =>
-            item.id === `alignment_${current.key.slice(7)}` &&
-            item.provenance?.recipeHash === current.key &&
-            hash(item.provenance.recipe) === current.key,
-        );
+        const published = snapshot && publishedAlignment(snapshot.project, current);
         if (published) {
           const completed = {
             ...current,
@@ -520,7 +566,10 @@ export async function openAlignmentJobs(options: Options) {
           (item) => item.id === input.analysisRevisionId,
         );
         if (!document || !revision) throw new Error("Alignment inputs are unavailable");
-        const pack = options.packs.find((item) => item.language === document.language);
+        // LRCLIB often supplies "und". Choose a supported acoustic pack without
+        // rewriting the stored lyrics, their provenance or the document hash.
+        const language = alignmentLanguage(document);
+        const pack = options.packs.find((item) => item.language === language);
         const recipe = recipeSchema.parse({
           version: "1.0",
           runtimeManifestHash: options.runtimeManifestHash,
@@ -534,10 +583,7 @@ export async function openAlignmentJobs(options: Options) {
           durationSamples: project.durationSamples,
           sampleRate: project.sampleRate,
           normalization: "unicode_nfkc_lower_v1",
-          anchors: resolveLyricsAnchors(project).filter(
-            (anchor) =>
-              anchor.lyricsDocumentId === document.id && anchor.analysisRevisionId === revision.id,
-          ),
+          anchors: alignmentWindows(project, document, revision.id),
           packId: pack?.id ?? "unsupported",
           runtimeId: pack?.runtime ?? "unavailable",
           artifacts:
@@ -547,21 +593,91 @@ export async function openAlignmentJobs(options: Options) {
               sha256,
             })) ?? [],
         });
+        if (
+          recipe.anchors.length &&
+          Buffer.byteLength(
+            canonicalSerialize({
+              recipe,
+              recipeHash: hash(recipe),
+              document: { ...document, language: pack?.language ?? document.language },
+              audioHash: "sha256:" + "0".repeat(64),
+            }),
+          ) >
+            256 * 1024
+        ) {
+          recipe.anchors = resolveLyricsAnchors(project).filter(
+            (anchor) =>
+              anchor.lyricsDocumentId === document.id && anchor.analysisRevisionId === revision.id,
+          );
+        }
         const key = hash(recipe);
         const existing = jobs.find((job) => job.key === key);
-        if (existing) return structuredClone(existing);
-        if (jobs.length >= 1000) throw new Error("Alignment Job limit reached");
+        // A rollback can keep every recipe input but remove the published result.
+        if (
+          existing &&
+          (existing.state !== "succeeded" ||
+            (existing.alignmentId &&
+              publishedAlignment(project, existing)?.id === existing.alignmentId))
+        )
+          return structuredClone(existing);
         const reasons = await blockedReasons(recipe);
         const job = jobSchema.parse({
-          id: `alignment_job_${randomUUID().replaceAll("-", "")}`,
+          id: existing?.id ?? `alignment_job_${randomUUID().replaceAll("-", "")}`,
           key,
           recipe,
           state: reasons.length === 0 ? "queued" : "blocked",
           blockedReasons: reasons,
         });
-        await persist([...jobs, job]);
+        await persist(
+          existing ? jobs.map((item) => (item.id === existing.id ? job : item)) : [...jobs, job],
+          job.id,
+        );
         return structuredClone(job);
       });
     },
   };
+}
+
+export { alignmentLanguage };
+
+export function alignmentWindows(
+  project: ProjectContract,
+  document: LyricsDocument,
+  revisionId: string,
+) {
+  const anchors = resolveLyricsAnchors(project).filter(
+    (anchor) => anchor.lyricsDocumentId === document.id && anchor.analysisRevisionId === revisionId,
+  );
+  if (
+    anchors.length ||
+    document.suppliedTimingKind !== "line" ||
+    project.activeView?.lyricsDocumentId !== document.id ||
+    project.activeView.analysisRevisionId !== revisionId
+  )
+    return anchors;
+  // Constrain the acoustic search to each supplied line. Never feed estimated
+  // playback cues to the aligner or override explicit user anchors.
+  const alignment = materializeEffectiveTimeline(project).lyricsAlignment;
+  if (!alignment || alignment.provenance) return anchors;
+  const times = new Map(alignment.lineOccurrences.map((item) => [item.lineId, item.timing]));
+  const tokens = Map.groupBy(document.tokens, (token) => token.lineId);
+  const windows: LyricsAnchor[] = [];
+  for (const line of document.lines) {
+    const words = tokens.get(line.id);
+    const timing = times.get(line.id);
+    if (!words?.length) continue;
+    if (timing?.state !== "matched") return anchors;
+    if (timing.startSample < (windows.at(-1)?.endSample ?? 0) || windows.length >= 1000)
+      return anchors;
+    windows.push({
+      id: "anchor_line_" + windows.length,
+      lyricsDocumentId: document.id,
+      analysisRevisionId: revisionId,
+      firstTokenId: words[0]!.id,
+      lastTokenId: words.at(-1)!.id,
+      startSample: timing.startSample,
+      endSample: timing.endSample,
+    });
+  }
+  return windows;
 }

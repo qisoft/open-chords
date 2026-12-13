@@ -14,6 +14,12 @@ it("keeps the macOS containment root out of the signed executable folder", () =>
   const containment = join(root, "containment");
   const service = join(containment, "OpenChordsAnalysisService.xpc");
   const runtime = join(root, "open-chords-analysis");
+  const acquisition = join(root, "acquisition");
+  mkdirSync(acquisition);
+  writeFileSync(join(acquisition, "extractor"), "verified-extractor");
+  const fusion = join(root, "open-chords-fusion");
+  mkdirSync(fusion);
+  writeFileSync(join(fusion, "entry.py"), "verified-entry");
   mkdirSync(join(service, "Contents"), { recursive: true });
   mkdirSync(buildPath, { recursive: true });
   writeFileSync(join(service, "Contents", "Info.plist"), "signed-service");
@@ -38,7 +44,16 @@ it("keeps the macOS containment root out of the signed executable folder", () =>
     "/fixtures/service-entitlements.plist",
     (path: string) => {
       signedService = path;
+      expect(
+        readFileSync(join(path, "Contents/Resources/open-chords-acquisition/extractor"), "utf8"),
+      ).toBe("verified-extractor");
+      expect(
+        readFileSync(join(path, "Contents/Resources/open-chords-fusion/entry.py"), "utf8"),
+      ).toBe("verified-entry");
     },
+    undefined,
+    acquisition,
+    fusion,
   ]);
 
   expect(

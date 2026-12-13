@@ -11,6 +11,7 @@ import {
 } from "@open-chords/domain";
 import { useMemo, useSyncExternalStore } from "react";
 
+import { pianoKeys } from "./piano-keys.ts";
 import type { PlaybackClock } from "./playback-clock.ts";
 import { chordLabel } from "./workspace-timeline.ts";
 
@@ -49,6 +50,11 @@ export function PracticeControls({
     value === null || current?.assertion.state === "abstained"
       ? null
       : chordDiagram(value, practice.instrument);
+  const piano = diagram?.kind === "piano" ? pianoKeys(diagram) : null;
+  const first =
+    diagram?.kind === "strings" ? Math.max(1, Math.min(...diagram.frets.filter((f) => f >= 0))) : 1;
+  const rows =
+    diagram?.kind === "strings" ? Math.max(4, Math.max(...diagram.frets) - first + 1) : 4;
   const guidance = capoGuidance(presentation?.transposeSemitones ?? 0, practice.instrument);
   return (
     <section className="practice-panel" aria-label="Practice and chord presentation">
@@ -166,50 +172,43 @@ export function PracticeControls({
             <svg
               role="img"
               aria-label={`Piano diagram: MIDI notes ${diagram.notes.join(", ")}${diagram.bass === null ? "" : `; bass ${diagram.bass}`}`}
-              viewBox="0 0 336 82"
+              viewBox={"0 0 " + piano!.white.length * 24 + " 82"}
             >
-              {Array.from({ length: 24 }, (_, index) => 48 + index)
-                .filter((note) => ![1, 3, 6, 8, 10].includes(note % 12))
-                .map((note, index) => (
-                  <g key={note}>
-                    <rect
-                      x={index * 24}
-                      y={0}
-                      width={23}
-                      height={60}
-                      fill={diagram.notes.includes(note) ? "var(--color-focus)" : "#f0eee8"}
-                    />
-                    <text
-                      x={index * 24 + 12}
-                      y={77}
-                      textAnchor="middle"
-                      fill="currentColor"
-                      fontSize={9}
-                    >
-                      {["C", "", "D", "", "E", "F", "", "G", "", "A", "", "B"][note % 12]}
-                      {Math.floor(note / 12) - 1}
-                    </text>
-                  </g>
-                ))}
-              {Array.from({ length: 24 }, (_, index) => 48 + index)
-                .filter((note) => [1, 3, 6, 8, 10].includes(note % 12))
-                .map((note) => {
-                  const whitesBefore = Array.from(
-                    { length: note - 48 },
-                    (_, index) => 48 + index,
-                  ).filter((pitch) => ![1, 3, 6, 8, 10].includes(pitch % 12)).length;
-                  return (
-                    <rect
-                      key={note}
-                      x={whitesBefore * 24 - 8}
-                      y={0}
-                      width={15}
-                      height={38}
-                      fill={diagram.notes.includes(note) ? "var(--color-focus)" : "#30333a"}
-                      stroke="#111"
-                    />
-                  );
-                })}
+              {piano!.white.map((note, index) => (
+                <g key={note}>
+                  <rect
+                    x={index * 24}
+                    y={0}
+                    width={23}
+                    height={60}
+                    fill={piano!.notes.includes(note) ? "var(--color-focus)" : "#f0eee8"}
+                  />
+                  <text
+                    x={index * 24 + 12}
+                    y={77}
+                    textAnchor="middle"
+                    fill="currentColor"
+                    fontSize={9}
+                  >
+                    {["C", "", "D", "", "E", "F", "", "G", "", "A", "", "B"][note % 12]}
+                    {Math.floor(note / 12) - 1}
+                  </text>
+                </g>
+              ))}
+              {piano!.black.map((note) => {
+                const whitesBefore = piano!.white.filter((pitch) => pitch < note).length;
+                return (
+                  <rect
+                    key={note}
+                    x={whitesBefore * 24 - 8}
+                    y={0}
+                    width={15}
+                    height={38}
+                    fill={piano!.notes.includes(note) ? "var(--color-focus)" : "#30333a"}
+                    stroke="#111"
+                  />
+                );
+              })}
             </svg>
             <span>
               Notes {diagram.notes.join(" · ")}
@@ -220,32 +219,34 @@ export function PracticeControls({
           <>
             <svg
               role="img"
-              aria-label={`${practice.instrument === "guitar" ? "Guitar" : "Ukulele"} diagram: frets ${diagram.frets.join(", ")}${diagram.barre === null ? "" : `; barre ${diagram.barre}`}`}
+              aria-label={`${practice.instrument === "guitar" ? "Guitar" : "Ukulele"} diagram: frets ${diagram.frets.map((f) => (f < 0 ? "muted" : f)).join(", ")}${diagram.barre === null ? "" : `; barre ${diagram.barre}`}`}
               viewBox="0 0 180 110"
             >
-              {Array.from({ length: 5 }, (_, index) => (
+              {Array.from({ length: rows + 1 }, (_, index) => (
                 <line
                   key={index}
                   x1={20}
-                  y1={25 + index * 17}
+                  y1={25 + (index * 68) / rows}
                   x2={160}
-                  y2={25 + index * 17}
+                  y2={25 + (index * 68) / rows}
                   stroke="currentColor"
                 />
               ))}
               {diagram.frets.map((fret, index) => {
                 const x = 20 + (index * 140) / (diagram.frets.length - 1);
-                const first = Math.max(1, Math.min(...diagram.frets));
                 return (
                   <g key={index}>
                     <line x1={x} y1={25} x2={x} y2={93} stroke="currentColor" />
                     <text x={x} y={14} textAnchor="middle" fill="currentColor" fontSize={10}>
-                      {fret}
+                      {fret < 0 ? "×" : fret}
+                    </text>
+                    <text x={x} y={106} textAnchor="middle" fill="currentColor" fontSize={10}>
+                      {diagram.frets.length - index}
                     </text>
                     {fret > 0 && (
                       <circle
                         cx={x}
-                        cy={33 + (fret - first) * 17}
+                        cy={25 + ((fret - first + 0.5) * 68) / rows}
                         r={6}
                         fill="var(--color-focus)"
                       />
@@ -255,7 +256,7 @@ export function PracticeControls({
               })}
             </svg>
             <span>
-              Frets {diagram.frets.join(" · ")}
+              Frets {diagram.frets.map((f) => (f < 0 ? "×" : f)).join(" · ")}
               {diagram.barre === null ? "; 0 = open" : `; barre fret ${diagram.barre}`}
             </span>
           </>

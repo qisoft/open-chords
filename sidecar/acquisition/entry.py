@@ -179,7 +179,7 @@ def parameters():
         "proxy": "", "socket_timeout": 20, "retries": 2, "extractor_retries": 2,
         "noplaylist": True, "allowed_extractors": ["youtube"], "cachedir": False,
         "js_runtimes": {"deno": {"path": str(deno)}}, "remote_components": set(),
-        "extractor_args": {"youtube": {"player_client": ["web"], "player_skip": ["configs", "initial_data"], "skip": ["hls", "dash"]}, "youtube-ejs": {"jitless": ["true"]}},
+        "extractor_args": {"youtube": {"player_skip": ["initial_data"], "skip": ["hls", "dash"]}, "youtube-ejs": {"jitless": ["true"]}},
         "postprocessors": [], "external_downloader": None, "enable_file_urls": False,
         "writesubtitles": False, "writeautomaticsub": False, "writethumbnail": False,
         "writeinfojson": False, "getcomments": False, "max_filesize": 256 * 1024 * 1024,
@@ -187,11 +187,14 @@ def parameters():
     }
 
 
+HTTP_CHUNK_SIZE = 8 * 1024 * 1024
+
+
 def transport_proof(ydl, video_id):
     # Release-owned protocol proof. It does not claim real YouTube extraction.
     with ydl.urlopen(Request(f"https://www.youtube.com/watch?v={video_id}")) as response:
         fixture = json.loads(response.read())
-    downloader = HttpFD(ydl, {**ydl.params, "continuedl": True})
+    downloader = HttpFD(ydl, {**ydl.params, "continuedl": True, "http_chunk_size": HTTP_CHUNK_SIZE if fixture.get("chunked") else 0})
     if not downloader.real_download("media.bin", {"url": fixture["url"], "ext": "m4a", "protocol": "https"}):
         raise ValueError("transfer_failed")
 
@@ -200,7 +203,7 @@ def acquire(ydl, video_id):
     info = ydl.extract_info(f"https://www.youtube.com/watch?v={video_id}", download=False, ie_key="Youtube")
     if not isinstance(info, dict) or info.get("id") != video_id or info.get("_type", "video") != "video" or info.get("is_live") or info.get("live_status") in ("is_live", "post_live", "is_upcoming"):
         raise ValueError("unsupported_delivery")
-    eligible = [item for item in reversed(info.get("formats") or []) if item.get("protocol") == "https" and not item.get("manifest_url") and not item.get("fragments") and not item.get("has_drm") and item.get("acodec") not in (None, "none") and not item.get("is_from_start")]
+    eligible = [item for item in reversed(info.get("formats") or []) if (item.get("filesize") or item.get("filesize_approx") or 0) <= ydl.params["max_filesize"] and item.get("protocol") == "https" and not item.get("manifest_url") and not item.get("fragments") and not item.get("has_drm") and item.get("acodec") not in (None, "none") and not item.get("is_from_start")]
     audio = [item for item in eligible if item.get("vcodec") == "none"]
     combined = [item for item in eligible if item.get("vcodec") not in (None, "none")]
     if not (audio or combined):
@@ -208,8 +211,14 @@ def acquire(ydl, video_id):
     selected = (audio or combined)[0]
     # Invoke only the built-in progressive HTTP downloader. No downloader selection,
     # external command, merger or postprocessor can be selected by provider data.
-    downloader = HttpFD(ydl, {**ydl.params, "continuedl": True})
-    if not downloader.real_download("media.bin", {"url": selected["url"], "ext": selected["ext"], "protocol": "https", "http_headers": selected.get("http_headers", {})}):
+    downloader = HttpFD(ydl, {**ydl.params, "continuedl": True, "http_chunk_size": HTTP_CHUNK_SIZE})
+    # The normal download entry point honors the provider's availability timestamp.
+    downloaded, _ = downloader.download("media.bin", {
+        "url": selected["url"], "ext": selected["ext"], "protocol": "https",
+        "http_headers": selected.get("http_headers", {}),
+        "available_at": selected.get("available_at"),
+    })
+    if not downloaded:
         raise ValueError("transfer_failed")
     return {"container": "mp4" if selected["ext"] in ("mp4", "m4a") else "webm", "audioCodec": selected["acodec"], "mimeType": "audio/mp4" if selected["ext"] == "m4a" else "video/webm" if selected["ext"] == "webm" else "video/mp4", "providerFormatId": selected["format_id"]}
 
@@ -236,13 +245,13 @@ def main():
         return 64
     client = Client(start["nonce"])
     try:
-        if version("yt-dlp") != "2026.7.4" or version("yt-dlp-ejs") != "0.8.0":
+        if version("yt-dlp") != "2026.12.06" or version("yt-dlp-ejs") != "0.9.0":
             raise ValueError("component_mismatch")
         selected_format = None
         with BrokeredYoutubeDL(client, parameters()) as ydl:
             if list(ydl._ies) != ["Youtube"] or list(ydl._request_director.handlers) != ["Broker"] or plugin_dirs.value:
                 raise ValueError("configuration_mismatch")
-            client.emit("ready", extractor="Youtube", handler="BrokerRH", ytDlp="2026.07.04", ejs="0.8.0", proof=proof)
+            client.emit("ready", extractor="Youtube", handler="BrokerRH", ytDlp="2026.12.06", ejs="0.9.0", proof=proof)
             if proof:
                 transport_proof(ydl, start["videoId"])
             else:
@@ -262,6 +271,8 @@ def main():
         if isinstance(error, DownloadError):
             description = str(error).lower()
             reason = "bot_check" if "not a bot" in description or "captcha" in description else "provider_unavailable"
+        elif isinstance(error, HTTPError):
+            reason = "provider_unavailable"
         elif isinstance(error, ValueError) and str(error) == "unsupported_delivery":
             reason = "unsupported_delivery"
         client.emit("failure", reason=reason)

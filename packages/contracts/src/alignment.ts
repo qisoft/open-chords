@@ -4,6 +4,13 @@ import { DesktopMessageIdSchema } from "./identifiers.ts";
 
 const id = DesktopMessageIdSchema;
 export const AlignmentActionSchema = z.discriminatedUnion("type", [
+  z.strictObject({
+    type: z.literal("karaoke"),
+    projectId: id,
+    lyricsDocumentId: id,
+    alignmentId: id,
+    retry: z.boolean(),
+  }),
   z.strictObject({ type: z.literal("status"), projectId: id }),
   z.strictObject({ type: z.literal("start"), projectId: id, expectedProjectRevisionId: id }),
   z.strictObject({ type: z.literal("cancel"), projectId: id, jobId: id }),
@@ -53,3 +60,14 @@ export const AlignmentJobSummarySchema = z.strictObject({
 });
 export type AlignmentAction = z.infer<typeof AlignmentActionSchema>;
 export type AlignmentJobSummary = z.infer<typeof AlignmentJobSummarySchema>;
+
+export const KaraokeTimingSchema = z.discriminatedUnion("state", [
+  z.strictObject({
+    state: z.literal("ready"),
+    times: z.array(z.array(z.number().int().nonnegative()).max(16000)).max(1000),
+  }),
+  z.strictObject({
+    state: z.enum(["unavailable", "queued", "voice", "music", "echora", "failed"]),
+  }),
+]);
+export type KaraokeTiming = z.infer<typeof KaraokeTimingSchema>;

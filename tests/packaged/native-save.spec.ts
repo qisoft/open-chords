@@ -21,6 +21,7 @@ import {
   installedSaveDriverDiagnostic,
   installedSaveDriverTiming,
 } from "../support/installed-save-diagnostics.ts";
+import { packageVersion } from "./release-manifest-file.ts";
 
 test.skip(process.platform !== "win32", "Windows native Save dialog");
 
@@ -70,7 +71,7 @@ for (const format of ["json", "lrc", "chordpro", "pdf", "archive"] as const) {
           "zip",
           process.platform,
           process.arch,
-          `Open Chords-${process.platform}-${process.arch}-0.0.0.zip`,
+          `Open Chords-${process.platform}-${process.arch}-${packageVersion()}.zip`,
         ),
         { dir: join(root, "installed") },
       );
@@ -184,6 +185,7 @@ for (const format of ["json", "lrc", "chordpro", "pdf", "archive"] as const) {
           const page = context
             .pages()
             .find((candidate) => candidate.url().startsWith("open-chords://"))!;
+          await page.locator('.song-entry[data-project-id="project_golden"]').click();
           await expect(page.locator('.source-status[role="alert"]')).toBeVisible();
           phase("renderer_ready");
           const baseline = await proofTreeHashes(library.activeRoot);
@@ -516,6 +518,7 @@ for (const format of ["json", "lrc", "chordpro", "pdf", "archive"] as const) {
               const freshPage = freshContext
                 .pages()
                 .find((page) => page.url().startsWith("open-chords://"))!;
+              await freshPage.getByRole("button", { name: "Add song", exact: true }).click();
               const freshBaseline = await proofTreeHashes(freshLibrary.activeRoot);
               await freshPage.getByTestId("archives.import.button").click({ timeout: 5000 });
               phase("fresh_selected_cancel_driver");

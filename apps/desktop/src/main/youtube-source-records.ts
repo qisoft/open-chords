@@ -8,9 +8,11 @@ import { z } from "zod";
 import { syncDirectory } from "./filesystem-durability.ts";
 import { SourceMetadataObservationSchema, SourceRecordSchema } from "./project-library-records.ts";
 
+export class YouTubeMetadataCapacityError extends Error {}
+const MAX_SOURCES = 1000;
 const catalogSchema = z.strictObject({
   version: z.literal(1),
-  sources: z.array(SourceRecordSchema).max(1000),
+  sources: z.array(SourceRecordSchema).max(MAX_SOURCES),
 });
 const filename = "youtube-sources.json";
 type Source = z.infer<typeof SourceRecordSchema>;
@@ -138,12 +140,14 @@ export async function appendYouTubeObservation(
     return source;
   }
   if (source.metadataObservations.length >= 1000)
-    throw new Error("YouTube metadata history limit reached");
+    throw new YouTubeMetadataCapacityError("YouTube metadata history limit reached");
   source.metadataObservations.push(observation);
   validate?.(source);
+  if (sources.length > MAX_SOURCES)
+    throw new YouTubeMetadataCapacityError("YouTube Source catalog limit reached");
   const data = canonicalSerialize(catalogSchema.parse({ version: 1, sources }));
   if (Buffer.byteLength(data) > 8 * 1024 * 1024)
-    throw new Error("YouTube Source catalog limit reached");
+    throw new YouTubeMetadataCapacityError("YouTube Source catalog limit reached");
   const temp = join(root, `${filename}.${randomUUID()}.tmp`);
   try {
     const file = await open(temp, "wx", 0o600);

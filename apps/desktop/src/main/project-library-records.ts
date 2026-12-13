@@ -18,6 +18,14 @@ export const SourceLocatorSchema = z.discriminatedUnion("kind", [
     path: z.string().min(1),
     status: z.enum(["available", "unavailable"]),
     verifiedAt: TimestampSchema,
+    // Only the local WAV verifier writes this. Portable archives cannot contain local locators.
+    verifiedAudio: z
+      .strictObject({
+        sourceSnapshotId: StableIdSchema,
+        canonicalAudioFingerprint: Sha256Schema,
+        durationSamples: z.number().int().positive(),
+      })
+      .optional(),
   }),
   z.strictObject({
     canonicalUrl: z.url().startsWith("https://www.youtube.com/watch?v="),

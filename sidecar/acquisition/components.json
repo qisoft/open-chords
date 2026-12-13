@@ -1,11 +1,11 @@
 {
   "ytDlp": {
-    "version": "2026.7.4",
-    "sha256": "f11f2b11d5a8ac4059f9bdf29fa4407dc7c6bb00c5097e95ca22a7a9db518266"
+    "version": "2026.12.06",
+    "sha256": "68889fa4cd4a5fc89487cd0c53bb7e33ec1ec8213df249604a6a6bb7adde1992"
   },
   "ejs": {
-    "version": "0.8.0",
-    "sha256": "79300e5fca7f937a1eeede11f0456862c1b41107ce1d726871e0207424f4bdb4"
+    "version": "0.9.0",
+    "sha256": "26645e3c6ef8cf9fe1ecd99fbbc56c4e2571ee00d0e405bf042b8ceeed55659b"
   },
   "deno": {
     "version": "2.8.3",

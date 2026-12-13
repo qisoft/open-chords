@@ -47,13 +47,14 @@ test("the export dialog saves a Portable Project Archive and import creates a se
       dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] });
     }, archivePath);
     const page = await application.firstWindow();
+    await page.locator(".song-entry").first().click();
     await page.getByRole("button", { name: "Export Project", exact: true }).click();
     const exportDialog = page.getByRole("dialog");
     await expect(
       exportDialog.getByRole("heading", { name: "Portable Project Archive" }),
     ).toBeVisible();
     await expect(
-      exportDialog.getByRole("checkbox", { name: "Include verified Project Range media" }),
+      exportDialog.getByRole("checkbox", { name: "Include audio for this song" }),
     ).not.toBeChecked();
     await page.evaluate(axe.source);
     const audit = await page.evaluate(async () => {
@@ -82,9 +83,14 @@ test("the export dialog saves a Portable Project Archive and import creates a se
     await exportDialog.getByRole("button", { name: "Close", exact: true }).click();
 
     await expect(
-      page.getByRole("checkbox", { name: /Add included media to the Offline Media Cache/ }),
+      page.getByRole("checkbox", { name: /Keep imported audio offline/ }),
     ).not.toBeChecked();
+    await page.getByRole("button", { name: "Edit chords", exact: true }).click();
     await page.getByRole("button", { name: "Import Project Archive", exact: true }).click();
+    const guard = page.getByRole("dialog", { name: "Discard unsaved edits?" });
+    await expect(guard).toBeVisible();
+    await expect(page.locator(".project-identity")).toHaveText("project_golden");
+    await guard.getByRole("button", { name: "Discard changes and open" }).click();
     await expect(
       page.getByText(
         "Imported as a separate Project copy because this Library already has a different history with the same identity.",

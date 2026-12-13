@@ -1,6 +1,6 @@
 {
   "name": "open-chords",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "private": true,
   "description": "Local-first desktop foundation for Open Chords",
   "license": "AGPL-3.0-only",
@@ -30,6 +30,7 @@
     "test:packaged": "playwright test tests/packaged",
     "test:python": "node tools/run-python.ts -m unittest discover -s sidecar/tests -p test_*.py && node tools/run-python.ts sidecar/open_chords_analysis/validate_contract_fixtures.py",
     "test:renderer": "pnpm electron:install && pnpm build:test && playwright test tests/renderer",
+    "test:renderer:docker": "bash tools/test-renderer-docker.sh",
     "test:unit": "vitest run",
     "typecheck": "tsc -b",
     "validate": "pnpm contracts:schema:check && pnpm format:check && pnpm lint && pnpm typecheck && pnpm test && pnpm test:fixtures && pnpm test:python && pnpm test:renderer"

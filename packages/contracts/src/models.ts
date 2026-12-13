@@ -1,7 +1,36 @@
 import { z } from "zod";
 
 export const AlignmentPackIdSchema = z.enum(["english_mfa-3.1.0", "russian_mfa-3.1.0"]);
+export const FusionActionSchema = z.enum([
+  "status",
+  "install",
+  "pause",
+  "cancel",
+  "dismiss",
+  "remove",
+]);
+export type FusionAction = z.infer<typeof FusionActionSchema>;
+export const FusionStatusSchema = z.strictObject({
+  state: z.enum([
+    "missing",
+    "downloading",
+    "paused",
+    "preparing",
+    "ready",
+    "update",
+    "failed",
+    "removing",
+  ]),
+  total: z.number().int().positive(),
+  received: z.number().int().nonnegative(),
+  disk: z.number().int().positive(),
+  dismissed: z.boolean(),
+  installed: z.boolean(),
+  error: z.string().optional(),
+});
+export type FusionStatus = z.infer<typeof FusionStatusSchema>;
 export const ModelActionSchema = z.discriminatedUnion("type", [
+  z.strictObject({ type: z.literal("fusion"), action: FusionActionSchema }),
   z.strictObject({ type: z.literal("status") }),
   z.strictObject({ type: z.literal("cancel") }),
   z.strictObject({ type: z.literal("set_offline"), offline: z.boolean() }),

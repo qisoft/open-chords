@@ -16,6 +16,8 @@ it("attributes every macOS entry to the first matching component", () => {
     file(`${service}/Resources/open-chords-analysis/open-chords-analysis`, 100),
     file(`${service}/Resources/open-chords-alignment/bin/mfa`, 200),
     file(`${service}/Resources/open-chords-acquisition/deno`, 300),
+    file(`${service}/Resources/open-chords-fusion/entry.py`, 400),
+    file(`${contents}/Resources/fusion/manifest.json`, 5),
     file(`${service}/MacOS/open-chords-analysis-service`, 4),
     file(`${contents}/MacOS/open-chords-containment-bridge`, 6),
     file(`${contents}/Resources/open-chords-analysis/open-chords-analysis`, 70),
@@ -32,13 +34,14 @@ it("attributes every macOS entry to the first matching component", () => {
 
   expect(measureDarwinSizes(entries, 1234)).toEqual({
     downloadBytes: 1234,
-    installedBytes: 2598,
-    installedFiles: 11,
+    installedBytes: 3003,
+    installedFiles: 13,
     longestPathCharacters: 127,
     components: [
       { id: "analysis-sidecar", bytes: 100, files: 1 },
       { id: "alignment-runtime", bytes: 200, files: 1 },
       { id: "acquisition-runtime", bytes: 300, files: 1 },
+      { id: "fusion-runtime", bytes: 405, files: 2 },
       { id: "containment", bytes: 18, files: 3 },
       { id: "analysis-sidecar-resources-copy", bytes: 70, files: 1 },
       { id: "application", bytes: 900, files: 1 },
@@ -53,6 +56,8 @@ it("attributes every Windows entry to the first matching component", () => {
     file("resources/open-chords-analysis/open-chords-analysis.exe", 100),
     file("resources/open-chords-alignment/open-chords-alignment.exe", 200),
     file("resources/open-chords-acquisition/deno.exe", 300),
+    file("resources/fusion/engine.tgz", 400),
+    file("resources/fusion/manifest.json", 5),
     file("resources/containment/open-chords-containment-launcher.exe", 40),
     file("resources/app.asar", 900),
     file("resources/notices/README.txt", 10),
@@ -62,13 +67,14 @@ it("attributes every Windows entry to the first matching component", () => {
 
   expect(measureWindowsSizes(entries, 99)).toEqual({
     downloadBytes: 99,
-    installedBytes: 2570,
-    installedFiles: 8,
+    installedBytes: 2975,
+    installedFiles: 10,
     longestPathCharacters: 58,
     components: [
       { id: "analysis-sidecar", bytes: 100, files: 1 },
       { id: "alignment-runtime", bytes: 200, files: 1 },
       { id: "acquisition-runtime", bytes: 300, files: 1 },
+      { id: "fusion-runtime", bytes: 405, files: 2 },
       { id: "containment", bytes: 40, files: 1 },
       { id: "application", bytes: 900, files: 1 },
       { id: "notices", bytes: 10, files: 1 },

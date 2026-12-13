@@ -35,9 +35,10 @@ test("backup recovery requires explicit confirmation and publishes a durable new
     const app = await electron.launch({ args: [repositoryRoot, `--user-data-dir=${root}`], env });
     try {
       const page = await app.firstWindow();
+      await page.locator(".song-entry").first().click();
       await page.getByRole("button", { name: "Project recovery", exact: true }).click();
       const dialog = page.getByRole("dialog", { name: "Project recovery" });
-      await dialog.getByRole("button", { name: "Inspect project_golden", exact: true }).click();
+      await dialog.getByRole("button", { name: "Inspect golden-fixture.wav", exact: true }).click();
       const restore = dialog.getByRole("button", { name: "Restore selected backup", exact: true });
       await expect(restore).toBeDisabled();
       await dialog

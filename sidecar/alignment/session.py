@@ -27,17 +27,17 @@ def write_frame(message):
     body = json.dumps(message, ensure_ascii=True, allow_nan=False).encode("utf8")
     if len(body) > LIMIT:
         raise ValueError("Oversized frame")
-    sys.stdout.buffer.write(struct.pack(">I", len(body)) + body)
-    sys.stdout.buffer.flush()
+    sys.__stdout__.buffer.write(struct.pack(">I", len(body)) + body)
+    sys.__stdout__.buffer.flush()
 
 
-def serve():
+def serve(worker=None, manifest=None):
     start = read_frame()
     if set(start) != {"type", "sequence", "jobId", "requestId", "nonce", "manifestHash"} or start["type"] != "start" or start["sequence"] != 0:
         raise ValueError("Invalid start")
     if any(not isinstance(start[key], str) or not 0 < len(start[key].encode("utf8")) <= 256 for key in ("jobId", "requestId", "nonce")):
         raise ValueError("Invalid identity")
-    manifest = Path(sys.executable).parent / "runtime-info.json"
+    manifest = manifest or Path(sys.executable).parent / "runtime-info.json"
     with manifest.open("rb") as source:
         digest = hashlib.file_digest(source, "sha256").hexdigest()
     write_frame({"type": "handshake", "sequence": 0, "protocolVersion": 1, "nonce": start["nonce"], "manifestHash": digest, "capabilities": ["analysis", "lyrics_alignment"]})
@@ -61,8 +61,11 @@ def serve():
 
     def execute():
         try:
-            from worker import align
-            result = align(cancelled)
+            if worker is None:
+                from worker import align
+                result = align(cancelled)
+            else:
+                result = worker(cancelled, lambda stage: events.put(("progress", stage)))
             if cancelled.is_set():
                 events.put(("finished", None))
                 return
@@ -85,6 +88,10 @@ def serve():
             kind, payload = events.get(timeout=5)
         except Empty:
             write_frame({"type": "heartbeat", "sequence": sequence, "nonce": start["nonce"]})
+            sequence += 1
+            continue
+        if kind == "progress":
+            write_frame({"type": "heartbeat", "sequence": sequence, "nonce": start["nonce"], "progress": payload})
             sequence += 1
             continue
         if kind == "control_error":

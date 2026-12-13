@@ -46,6 +46,17 @@ export function presentChord(
     value.extensions = [];
     value.additions = [];
   }
+  if (
+    presentation.beginnerView &&
+    value.quality === "sus4" &&
+    value.extensions.length === 1 &&
+    value.extensions[0] === "7" &&
+    !value.additions.length &&
+    !value.omissions.length &&
+    !value.alterations.length
+  ) {
+    value.extensions = [];
+  }
   return value;
 }
 

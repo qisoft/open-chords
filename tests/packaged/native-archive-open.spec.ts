@@ -26,6 +26,7 @@ import {
   installedSaveDriverDiagnostic,
   installedSaveDriverTiming,
 } from "../support/installed-save-diagnostics.ts";
+import { packageVersion } from "./release-manifest-file.ts";
 
 test.skip(!["win32", "darwin"].includes(process.platform), "Native Open dialog");
 
@@ -74,7 +75,7 @@ test("installed native archive Open preserves cancellation, rejects hostile inpu
         "zip",
         process.platform,
         process.arch,
-        `Open Chords-${process.platform}-${process.arch}-0.0.0.zip`,
+        `Open Chords-${process.platform}-${process.arch}-${packageVersion()}.zip`,
       ),
       { dir: join(root, "installed") },
     );
@@ -206,6 +207,7 @@ test("installed native archive Open preserves cancellation, rejects hostile inpu
         const page = context
           .pages()
           .find((candidate) => candidate.url().startsWith("open-chords://"))!;
+        await page.getByRole("button", { name: "Add song", exact: true }).click();
         const importButton = page.getByTestId("archives.import.button");
         const status = page.getByTestId("archives.import.status");
         await expect(importButton).toBeVisible();

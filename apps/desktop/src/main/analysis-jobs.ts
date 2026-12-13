@@ -20,6 +20,7 @@ import {
 } from "@open-chords/domain";
 import { z } from "zod";
 
+import { CpuWorkCleanupFailure } from "./cpu-work.ts";
 import { syncDirectory } from "./filesystem-durability.ts";
 
 const STATE_FILE = "analysis-jobs/state.json";
@@ -327,6 +328,7 @@ type AnalysisJobRunner = {
 };
 
 type AnalysisJobsOptions = {
+  runtimeSessionId?: string;
   authority: AnalysisProjectAuthority;
   attemptTimeoutMs?: number;
   dependencies: AnalysisDependencyAuthority;
@@ -380,13 +382,17 @@ export class AnalysisJobs {
   static async open(options: AnalysisJobsOptions): Promise<AnalysisJobs> {
     const path = join(options.stateRoot, STATE_FILE);
     const state = await readState(path);
+    // Workspace-scoped runners can reopen this store during one desktop session.
+    // Only the first open after a process restart may reset its breaker.
+    if (state.runtimeSessionId === options.runtimeSessionId)
+      return new AnalysisJobs(options, path, state);
     await terminatePersistedAttempts(state, options.runner);
     const recovered = await recoverStateAfterRestart(
       state,
       options.authority,
       options.now?.() ?? new Date(),
     );
-    recovered.runtimeSessionId = randomUUID();
+    recovered.runtimeSessionId = options.runtimeSessionId ?? randomUUID();
     const analysisJobs = new AnalysisJobs(options, path, recovered);
     await analysisJobs.#persist();
     await analysisJobs.#removeUnreferencedCheckpointArtifacts();
@@ -601,13 +607,35 @@ export class AnalysisJobs {
               },
       });
       const existing = this.#state.jobs.find((job) => job.key === key);
-      if (existing !== undefined) return structuredClone(existing);
+      if (existing !== undefined) {
+        if (existing.state !== "succeeded") return structuredClone(existing);
+        const attempt = this.#state.attempts.find((a) => a.id === existing.attemptIds.at(-1));
+        const snapshot = await this.#authority.getSnapshot(input.projectId);
+        if (
+          snapshot?.project.analysisRevisions.some(
+            (revision) =>
+              revision.id === existing.publishedAnalysisRevisionId &&
+              revision.manifestHash === attempt?.candidateManifestHash,
+          )
+        )
+          return structuredClone(existing);
+      }
       const timestamp = this.#now().toISOString();
       const blockedDependencies = await this.#resolveBlockedDependencies({
         ...input,
         projectRange,
         sourceIdentityKind,
       });
+      if (existing) {
+        delete existing.publishedAnalysisRevisionId;
+        delete existing.progress;
+        existing.blockedDependencies = blockedDependencies;
+        existing.state = blockedDependencies.length ? "blocked" : "queued";
+        existing.queuePosition = nextQueuePosition(this.#state.jobs);
+        existing.updatedAt = timestamp;
+        await this.#persist();
+        return structuredClone(existing);
+      }
       const job = AnalysisJobSchema.parse({
         attemptIds: [],
         blockedDependencies,
@@ -1378,6 +1406,7 @@ function validateAnalysisCandidate(
 }
 
 function normalizeRunFailure(error: unknown): AnalysisFailure {
+  if (error instanceof CpuWorkCleanupFailure) return runnerContainmentFailure().failure;
   if (error instanceof AnalysisRunError) return error.failure;
   return AnalysisFailureSchema.parse({
     classification: "internal_error",

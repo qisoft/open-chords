@@ -7,6 +7,7 @@ import wave
 from pathlib import Path
 from unittest.mock import patch
 
+import numpy as np
 from librosa import onset as librosa_onset
 
 from sidecar.open_chords_analysis.cpu_analysis import (
@@ -15,11 +16,110 @@ from sidecar.open_chords_analysis.cpu_analysis import (
     AnalysisProfile,
     VersionedComponent,
     _append_or_extend,
+    _harmony,
     analyze_canonical,
 )
 
 
 class CpuAnalysisTests(unittest.TestCase):
+    def test_sustained_altered_triads(self) -> None:
+        time = np.arange(3 * 48000) / 48000
+        for quality, intervals in (("diminished", [3, 6]), ("augmented", [4, 8]),
+                                   ("sus2", [2, 7]), ("diminished7", [3, 6, 9]),
+                                   ("half_diminished", [3, 6, 10])):
+            with self.subTest(quality=quality):
+                audio = sum(0.08 * np.sin(2 * np.pi * 440 * 2 ** ((48 + n - 69) / 12) * time)
+                            for n in [-12, 0, *intervals])
+                event = max(_harmony(audio), key=lambda e: e["endSample"] - e["startSample"])
+                self.assertEqual(event["value"]["root"], "C")
+                self.assertEqual(event["value"]["quality"], quality)
+
+
+    def test_quieter_octave_pair_moves_under_a_loud_held_fifth(self) -> None:
+        time = np.arange(3 * 48000) / 48000
+
+        def render(notes: list[tuple[int, float]], shift: int) -> np.ndarray:
+            signal = np.zeros_like(time)
+            for note, volume in notes:
+                hz = 440 * 2 ** ((note + shift - 69) / 12)
+                signal += volume * np.sin(2 * np.pi * hz * time)
+            return signal
+
+        for shift, tonic, fourth in [(0, "F#", "B"), (-2, "E", "A"), (1, "G", "C")]:
+            with self.subTest(tonic=tonic):
+                first = render([(42, .20), (49, .07), (53, .10), (58, .13), (61, .09)], shift)
+                second = render([(42, .20), (35, .07), (47, .055), (54, .13), (58, .12), (63, .035)], shift)
+                events = _harmony(np.concatenate([first, second, first, second, first]))
+                self.assertEqual([e["value"]["root"] for e in events], [tonic, fourth, tonic, fourth, tonic])
+                for index, event in enumerate(events):
+                    self.assertEqual(event["value"]["quality"], "major7")
+                    self.assertAlmostEqual(event["startSample"] / 48000, 3 * index, delta=0.1)
+
+    def test_high_lead_alone_does_not_turn_major_into_major_seven(self) -> None:
+        time = np.arange(3 * 48000) / 48000
+        audio = sum(.09 * np.sin(2 * np.pi * hz * time) for hz in (65.41, 261.63, 329.63, 392, 987.77))
+        chord, = _harmony(audio)
+        self.assertEqual(chord["value"]["root"], "C")
+        self.assertEqual(chord["value"]["quality"], "major")
+
+    def test_lower_voice_changes_under_shared_upper_notes(self) -> None:
+        time = np.arange(3 * 48000) / 48000
+        # A and E ring through the first four changes. The final B is below the mid band.
+        voicings = [(50, 57, 64, 66), (54, 57, 61, 64), (52, 57, 59, 64),
+                    (54, 57, 61, 64), (47, 52, 54, 57)]
+        audio = np.concatenate([
+            sum(0.07 * np.sin(2 * np.pi * 440 * 2 ** ((note - 69) / 12) * time) for note in chord)
+            for chord in voicings
+        ])
+        events = _harmony(audio)
+        self.assertEqual(len(events), len(voicings))
+        for index, event in enumerate(events):
+            self.assertAlmostEqual(event["startSample"] / 48000, 3 * index, delta=0.08)
+        values = [event["value"] for event in events]
+        self.assertEqual([v["root"] for v in values], ["D", "F#", "E", "F#", "B"])
+        self.assertEqual([v["quality"] for v in values], ["major", "minor7", "sus4", "minor7", "sus4"])
+        self.assertEqual([v["extensions"] for v in values], [[], [], [], [], ["7"]])
+        self.assertEqual([v["additions"] for v in values], [["add9"], [], [], [], []])
+
+    def test_passing_ninth_does_not_change_a_triad(self) -> None:
+        time = np.arange(3 * 48000) / 48000
+        audio = sum(0.08 * np.sin(2 * np.pi * hz * time) for hz in (146.83, 220, 369.99))
+        audio += 0.1 * np.sin(2 * np.pi * 329.63 * time) * ((time > 1) & (time < 1.4))
+        chord, = _harmony(audio)
+        self.assertEqual(chord["value"]["root"], "D")
+        self.assertEqual(chord["value"]["additions"], [])
+
+    def test_quiet_pads_change_above_silence_or_a_held_pedal(self) -> None:
+        time = np.arange(2 * 48000) / 48000
+        for pedal, level in ((0, 0.002), (92.5, 0.1)):
+            with self.subTest(pedal=pedal):
+                parts = []
+                for tones in ((370, 440, 554.37), (293.66, 370, 440), (370, 440, 554.37)):
+                    parts.append(sum(level * np.sin(2 * np.pi * hz * time) for hz in (*tones, pedal)))
+                events = _harmony(np.concatenate(parts))
+                self.assertEqual([e["value"].get("root") for e in events], ["F#", "D", "F#"])
+                self.assertEqual([e["value"]["quality"] for e in events], ["minor", "major", "minor"])
+                for index, event in enumerate(events):
+                    self.assertAlmostEqual(event["startSample"] / 48000, 2 * index, delta=0.12)
+
+    def test_no_pad_from_a_single_note_or_unpitched_noise(self) -> None:
+        time = np.arange(2 * 48000) / 48000
+        for signal in (0.1 * np.sin(2 * np.pi * 370 * time), np.random.default_rng(42).normal(0, 0.05, time.size)):
+            self.assertEqual([e["value"]["kind"] for e in _harmony(signal)], ["no_chord"])
+
+    def test_off_grid_changes_follow_bass_and_midrange_despite_a_high_lead(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "canonical.wav"
+            samples = [0] * 17760
+            for notes in ((65.406, 261.63, 329.63, 392), (55, 220, 261.63, 329.63), (41.203, 164.81, 196, 246.94)):
+                samples += self._tonal_samples(71040, tuple((hz, 0.13) for hz in notes) + ((1975.53, 0.32),))
+            self._write_mono_fixture(path, samples)
+            events = analyze_canonical(path, self._config(("chords",))).timeline["chordEvents"]
+            self.assertEqual([event["value"].get("root") for event in events], [None, "C", "A", "E"])
+            self.assertEqual([event["value"]["quality"] for event in events[1:]], ["major", "minor", "minor"])
+            for index, event in enumerate(events[1:]):
+                self.assertAlmostEqual(event["startSample"]/48000, 0.37 + index * 1.48, delta=0.08)
+
     def test_silence_produces_complete_deterministic_abstentions(self) -> None:
         with tempfile.TemporaryDirectory(prefix="open-chords-cpu-analysis-") as temporary:
             canonical = Path(temporary) / "canonical.wav"

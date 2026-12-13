@@ -22,6 +22,7 @@ test("manual update controls respect persisted Offline Mode through named IPC", 
   });
   try {
     const page = await application.firstWindow();
+    await page.getByText("Settings", { exact: true }).click();
     await page.getByRole("button", { name: "Updates", exact: true }).click();
     const dialog = page.getByRole("dialog", { name: "Manual updates" });
     await expect(

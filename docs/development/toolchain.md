@@ -30,4 +30,4 @@ Use the exact pnpm version declared in `package.json`. The workspace has one loc
 
 Domain/contract changes additionally run `pnpm contracts:schema:check`, `pnpm test:fixtures`, and `pnpm test:python`; see [Canonical domain contracts](./domain-contracts.md).
 
-CI runs the complete sequence on macOS 15 arm64 and Windows Server 2025 x64 with a frozen pnpm install. After `pnpm make`, the native jobs also stage and verify the release manifest, SBOM, and notices described in [Unsigned release packaging](release-packaging.md).
+On pull requests, macOS and Windows run renderer checks in parallel with packaging. Each native build uploads its app ZIP immediately after packaging and runs the installed tests tagged `@smoke`. Pushes to main, release builds, and manual CI runs exercise the full installed suite. Release builds also produce the SBOMs and accompanying files described in [Unsigned release packaging](release-packaging.md).

@@ -21,7 +21,7 @@ A successful import creates a durable Project whose `ProjectRange` is immutable.
 
 Projects survive missing or replaced files. A failed Locator is durably observed as unavailable, and a later matching relink can restore access.
 
-Playback reopens and revalidates the selected Locator, then issues a generation-bound playback capability. Capabilities are revoked when their renderer generation is destroyed or replaced. `open-chords://app/media/<opaque-capability>` accepts only a single byte range, clamps an open-ended range to the 8 MiB response limit, and rechecks file identity around every read. The endpoint is served by the packaged application protocol, uses the renderer's same origin, and never resolves arbitrary paths supplied by the renderer.
+Playback reopens and revalidates the selected Locator, then issues a generation-bound playback capability. Capabilities are revoked when their renderer generation is destroyed or replaced. `open-chords://app/media/<opaque-capability>` accepts only a single byte range, streams open-ended ranges through EOF in chunks of at most 8 MiB, and rechecks file identity around every read. The endpoint is served by the packaged application protocol, uses the renderer's same origin, and never resolves arbitrary paths supplied by the renderer.
 
 ## Cache seam
 

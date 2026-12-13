@@ -1,4 +1,5 @@
 import {
+  MAX_DESKTOP_COMMAND_BYTES,
   DESKTOP_IPC_PROTOCOL,
   DESKTOP_IPC_VERSION,
   DesktopCommandSchema,
@@ -37,7 +38,6 @@ import type { ProjectRecovery } from "./project-recovery.ts";
 import type { DesktopSecurityConfiguration } from "./renderer-security.ts";
 import type { YouTubeService } from "./youtube-service.ts";
 
-const MAX_COMMAND_BYTES = 256 * 1024;
 const MAX_CONCURRENT_MEDIA_COMMANDS = 1;
 const MAX_CONCURRENT_READS = 32;
 const MAX_INVALID_COMMANDS = 3;
@@ -95,6 +95,11 @@ export type ProjectAuthority = {
     project: ProjectContract;
     projectRevisionId: string;
   } | null>;
+  songSummary?(
+    id: string,
+  ):
+    | { title: string; durationSeconds: number; hasLyrics: boolean; chordsReady: boolean }
+    | undefined;
   listProjects(): readonly {
     compatibility?: "read_only" | "writable";
     projectId: string;
@@ -123,9 +128,10 @@ export type DesktopGatewayResult = {
 };
 
 export type ModelGatewayService = {
+  fusion?: import("./fusion-store.ts").FusionStore | undefined;
   store: ModelStore;
   network: NetworkMode;
-  runtime: ModelRuntimeInfo;
+  getRuntime(): Promise<ModelRuntimeInfo>;
   references(): Array<{
     projectId: string;
     artifacts: Array<{ id: string; version: string; sha256: string }>;
@@ -199,7 +205,7 @@ export class DesktopCommandGateway {
       };
     }
 
-    if (encodedSize(rawCommand) > MAX_COMMAND_BYTES) {
+    if (encodedSize(rawCommand) > MAX_DESKTOP_COMMAND_BYTES) {
       return this.#invalid(rawCommand, sender, "Command exceeds the size limit");
     }
 
@@ -536,6 +542,7 @@ export class DesktopCommandGateway {
           project.projectRevisionId !== undefined,
       )
       .map(({ compatibility, projectId, projectRevisionId }) => ({
+        ...this.#authority.songSummary?.(projectId),
         compatibility,
         projectId,
         projectRevisionId,
@@ -613,7 +620,7 @@ export class DesktopCommandGateway {
         ),
       };
     const control = command.action.type === "cancel";
-    const status = command.action.type === "status";
+    const status = command.action.type === "status" || command.action.type === "karaoke";
     if (
       status
         ? this.#alignmentStatusBusy
@@ -671,6 +678,32 @@ export class DesktopCommandGateway {
           command,
         ),
       };
+    if (command.action.type === "fusion") {
+      try {
+        const fusion = await models.fusion?.action(command.action.action);
+        return {
+          action: "none",
+          response: DesktopResponseSchema.parse({
+            ...responseEnvelope(command),
+            type: "models.result",
+            offline: models.network.offline,
+
+            packs: [],
+            ...(fusion ? { fusion } : {}),
+          }),
+        };
+      } catch {
+        return {
+          action: "none",
+          response: errorResponse(
+            "capability_unavailable",
+            "Karaoke models unavailable",
+            true,
+            command,
+          ),
+        };
+      }
+    }
     const control = command.action.type === "cancel" || command.action.type === "set_offline";
     if (control ? this.#modelsControlBusy : this.#modelsBusy)
       return {
@@ -684,10 +717,7 @@ export class DesktopCommandGateway {
       let removal;
       if (action.type === "cancel") models.store.cancel();
       if (action.type === "set_offline") await models.network.setOffline(action.offline);
-      if (action.type === "install") {
-        if (!models.runtime.available) throw new Error("Runtime unavailable");
-        await models.store.install(action.packId);
-      }
+      if (action.type === "install") await models.store.install(action.packId);
       if (action.type === "preview_removal" || action.type === "remove") {
         removal = models.store.previewRemoval(action.packId, models.references());
         if (action.type === "remove") {
@@ -737,7 +767,7 @@ export class DesktopCommandGateway {
           ...responseEnvelope(command),
           type: "models.result",
           offline: models.network.offline,
-          runtime: models.runtime,
+          runtime: await models.getRuntime(),
           packs,
           ...(removal ? { removal } : {}),
         }),

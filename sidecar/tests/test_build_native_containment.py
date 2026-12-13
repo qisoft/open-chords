@@ -179,7 +179,7 @@ class WindowsNativeContainmentBuildTests(unittest.TestCase):
                 self.assertEqual(len(prepared.stdout.strip().splitlines()), 3)
             finally:
                 try:
-                    subprocess.run([str(executable), f"--destroy={profile}"],
+                    destroyed = subprocess.run([str(executable), f"--destroy={profile}"],
                         env={}, check=True, capture_output=True, timeout=30)
                 except subprocess.TimeoutExpired as error:
                     raise AssertionError(
@@ -187,6 +187,8 @@ class WindowsNativeContainmentBuildTests(unittest.TestCase):
                         f"revoke_probe={destroy_timeout_revoke_probe(error.stderr)} "
                         f"revoke_timing={destroy_timeout_revoke_timing(error.stderr)}"
                     ) from None
+            # Prepare creates the runtime root. Only launch grants ancestor traversal.
+            self.assertNotIn(b"step=security_write", destroyed.stderr)
 
 
 

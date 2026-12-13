@@ -182,3 +182,94 @@ it("invalidates a dirty draft when the active view disappears", () => {
   draft.reset();
   expect(draft.store.getState().stale).toBe(true);
 });
+
+function unmeteredDraft(count: number) {
+  const project = projectFixture();
+  const revision = project.analysisRevisions[1]!;
+  const layer = project.editLayers[1]!;
+  project.analysisRevisions = [revision];
+  project.editLayers = [layer];
+  project.lyricsDocuments = [];
+  project.lyricsAlignments = [];
+  project.activeView = {
+    analysisRevisionId: revision.id,
+    editLayerId: layer.id,
+    editHistoryPosition: 0,
+    presentation: project.activeView!.presentation,
+  };
+  const timeline = revision.timeline;
+  let start = 0;
+  timeline.chordEvents = Array.from({ length: count }, (_, index) => {
+    const startSample = start;
+    start += project.sampleRate * ((index % 2) + 1);
+    return {
+      id: "chord_auto_" + index,
+      startSample,
+      endSample: start,
+      value: {
+        kind: "chord" as const,
+        root: index % 2 ? ("C" as const) : ("G" as const),
+        quality: "major" as const,
+        additions: [],
+        extensions: [],
+        omissions: [],
+        alterations: [],
+      },
+      assertion: { state: "asserted" as const, evidence: [], reasonCodes: [] },
+    };
+  });
+  project.durationSamples = start;
+  for (const regions of [timeline.unmeteredRegions, timeline.sectionRegions, timeline.keyRegions])
+    regions[0]!.endSample = start;
+  const draft = createEditorDraft({
+    project: parseProjectContract(project),
+    projectRevisionId: "projectrevision_test",
+    targetIds: timeline.chordEvents.map((e) => e.id),
+  });
+  return { project, draft };
+}
+
+it("swaps unequal chords within the original time slots on an unmetered recording", () => {
+  const { project, draft } = unmeteredDraft(4);
+  draft.move("chord_auto_0", "chord_auto_1", "after");
+  const transaction = draft.transaction("transaction_swap");
+  expect(transaction.operations).toEqual([
+    {
+      type: "replace_chord_sequence",
+      targetEventIds: ["chord_auto_0", "chord_auto_1"],
+      events: [
+        expect.objectContaining({ id: "chord_auto_1", startSample: 0, endSample: 48000 }),
+        expect.objectContaining({ id: "chord_auto_0", startSample: 48000, endSample: 144000 }),
+      ],
+    },
+  ]);
+  project.editLayers[0]!.transactions.push(transaction);
+  project.activeView!.editHistoryPosition = 1;
+  expect(
+    materializeEffectiveTimeline(parseProjectContract(project)).chordEvents.map((e) => e.id),
+  ).toEqual(["chord_auto_1", "chord_auto_0", "chord_auto_2", "chord_auto_3"]);
+});
+
+it("keeps disjoint reorders and a separate value edit small on a 2,000 chord recording", () => {
+  const { draft } = unmeteredDraft(2000);
+  draft.move("chord_auto_0", "chord_auto_1", "after");
+  draft.setChord("chord_auto_780", { kind: "no_chord" });
+  draft.move("chord_auto_1999", "chord_auto_1998", "before");
+  const transaction = draft.transaction("transaction_reorder");
+  expect(transaction.operations).toMatchObject([
+    { type: "replace_chord_sequence", targetEventIds: ["chord_auto_0", "chord_auto_1"] },
+    { type: "replace_chord_value", eventId: "chord_auto_780", value: { kind: "no_chord" } },
+    { type: "replace_chord_sequence", targetEventIds: ["chord_auto_1998", "chord_auto_1999"] },
+  ]);
+  expect(Buffer.byteLength(JSON.stringify(transaction))).toBeLessThan(2048);
+});
+
+it("keeps oversized reorders editable and blocks submission until they fit", () => {
+  const { draft } = unmeteredDraft(2000);
+  draft.move("chord_auto_0", "chord_auto_1999", "after");
+  expect(draft.store.getState().errors).toEqual([expect.stringContaining("too large")]);
+  expect(() => draft.transaction("transaction_oversized")).toThrow("not ready");
+  draft.move("chord_auto_0", "chord_auto_1", "after");
+  expect(draft.store.getState().errors).toEqual([]);
+  expect(draft.transaction("transaction_fixed").operations).toHaveLength(1);
+});

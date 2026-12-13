@@ -2,6 +2,7 @@ import {
   OFFLINE_MEDIA_CACHE_CAPACITY_BYTES,
   OFFLINE_MEDIA_FREE_DISK_RESERVE_BYTES,
 } from "@open-chords/contracts";
+import { FolderInput } from "lucide-react";
 
 import type { ArchiveImportMessage } from "./archive-import.ts";
 
@@ -18,12 +19,10 @@ declare namespace ImportArchive {
 }
 
 export const ImportArchive = ({
-  adoptOfflineMedia,
   message,
-  onAdoptOfflineMediaChange,
   onImport,
   pending,
-}: ImportArchive.Props) => (
+}: Pick<ImportArchive.Props, "message" | "onImport" | "pending">) => (
   <div className={"import-archive"}>
     <button
       type={"button"}
@@ -31,19 +30,9 @@ export const ImportArchive = ({
       onClick={onImport}
       data-testid={"archives.import.button"}
     >
+      <FolderInput size={16} aria-hidden="true" />
       Import Project Archive
     </button>
-    <label className={"import-archive-option"}>
-      <input
-        type={"checkbox"}
-        checked={adoptOfflineMedia}
-        disabled={pending}
-        onChange={(event) => onAdoptOfflineMediaChange(event.target.checked)}
-        data-testid={"archives.import.adopt-media"}
-      />
-      Add included media to the Offline Media Cache ({gibibytes(OFFLINE_MEDIA_CACHE_CAPACITY_BYTES)}{" "}
-      capacity, {gibibytes(OFFLINE_MEDIA_FREE_DISK_RESERVE_BYTES)} free-disk reserve)
-    </label>
     {message?.tone === "alert" ? (
       <p role={"alert"} data-testid={"archives.import.alert"}>
         {message.text}
@@ -54,4 +43,27 @@ export const ImportArchive = ({
       </output>
     )}
   </div>
+);
+
+export const ImportArchiveOptions = ({
+  adoptOfflineMedia,
+  onAdoptOfflineMediaChange,
+  pending,
+}: Pick<ImportArchive.Props, "adoptOfflineMedia" | "onAdoptOfflineMediaChange" | "pending">) => (
+  <label className={"import-archive-option"}>
+    <input
+      type={"checkbox"}
+      checked={adoptOfflineMedia}
+      disabled={pending}
+      onChange={(event) => onAdoptOfflineMediaChange(event.target.checked)}
+      data-testid={"archives.import.adopt-media"}
+    />
+    <span>
+      Keep imported audio offline
+      <small>
+        {gibibytes(OFFLINE_MEDIA_CACHE_CAPACITY_BYTES)} capacity,{" "}
+        {gibibytes(OFFLINE_MEDIA_FREE_DISK_RESERVE_BYTES)} free-disk reserve
+      </small>
+    </span>
+  </label>
 );

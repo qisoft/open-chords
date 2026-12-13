@@ -44,12 +44,13 @@ export function packagedWorkspaceFailureCode(cause: unknown): WorkspaceFailureCo
 export function preparePackagedWorkspace(
   platform: "darwin" | "win32",
   helperPath: string,
-  packagedRuntimeRoot: string,
+  packagedRuntimeRoot: string | null,
   identifier: string = randomUUID(),
 ): PreparedPackagedWorkspace {
   if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(identifier))
     throw new Error("Invalid workspace identity");
   if (platform === "darwin") {
+    if (!packagedRuntimeRoot) throw Error("Missing embedded runtime");
     const workspace = join(
       homedir(),
       "Library",
@@ -112,7 +113,8 @@ export function preparePackagedWorkspace(
   }
   const workspace = join(profileRoot, "jobs", identifier);
   try {
-    cpSync(packagedRuntimeRoot, runtimeRoot, { recursive: true });
+    // A verified archive may instead be extracted directly into the private runtime.
+    if (packagedRuntimeRoot) cpSync(packagedRuntimeRoot, runtimeRoot, { recursive: true });
     mkdirSync(workspace, { recursive: true });
   } catch {
     throwCombinedFailures(

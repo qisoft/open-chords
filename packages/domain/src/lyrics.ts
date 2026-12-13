@@ -100,6 +100,25 @@ export function addLyricsDocument(
             },
     })),
   };
+  if (imported.words?.size) {
+    for (const [index, token] of document.tokens.entries()) {
+      const range = imported.words.get(token.startOffset);
+      if (!range || range.endOffset !== token.endOffset) continue;
+      const startSample = range.startSample - (sourceStartSample ?? 0);
+      const endSample = Math.min(
+        range.endSample - (sourceStartSample ?? 0),
+        original.durationSamples,
+      );
+      if (startSample < 0 || startSample >= endSample) continue;
+      alignment.occurrences[index]!.timing = {
+        state: "matched",
+        startSample,
+        endSample,
+        assertion: { state: "asserted", evidence: [], reasonCodes: ["supplied_word_timing"] },
+      };
+      document.suppliedTimingKind = "word";
+    }
+  }
   const project = structuredClone(original);
   project.lyricsDocuments.push(document);
   project.lyricsAlignments.push(alignment);
@@ -108,13 +127,19 @@ export function addLyricsDocument(
   return project;
 }
 
+type WordRanges = Map<number, { endOffset: number; startSample: number; endSample: number }>;
 function importLines(
   input: LyricsInput,
   sampleRate: number,
   durationSamples: number,
-): { text: string; timings: ({ startSample: number; endSample: number } | undefined)[] } {
+): {
+  text: string;
+  words?: WordRanges;
+  timings: ({ startSample: number; endSample: number } | undefined)[];
+} {
   if (input.format === "text") return { text: input.text, timings: [] };
-  if (input.format !== "lrc") return importSubtitles(input.text, sampleRate, durationSamples);
+  if (input.format !== "lrc")
+    return importSubtitles(input.text, sampleRate, durationSamples, input.format === "vtt");
   const cues: { text: string; startSample: number }[] = [];
   for (const line of input.text.split(/\r\n|\r|\n/)) {
     if (line.trim() === "" || /^\[(?:ar|al|ti|au|by|re|ve|length):[^\]]*\]$/.test(line)) continue;
@@ -140,7 +165,14 @@ function importLines(
   };
 }
 
-function importSubtitles(raw: string, sampleRate: number, durationSamples: number) {
+function importSubtitles(
+  raw: string,
+  sampleRate: number,
+  durationSamples: number,
+  wordTags: boolean,
+) {
+  const words: WordRanges = new Map();
+  let base = 0;
   const blocks = raw
     .replace(/^\uFEFF/, "")
     .replaceAll(/\r\n?/g, "\n")
@@ -172,13 +204,43 @@ function importSubtitles(raw: string, sampleRate: number, durationSamples: numbe
     )
       throw new Error("Invalid supplied timing");
     // Retain physical lines. Only the first owns the supplied cue span; other lines remain unmatched.
-    const text = lines
-      .join("\n")
-      .replace(/<[^>]*>/g, "")
-      .replace(
-        /&(?:amp|lt|gt|nbsp);/g,
-        (entity) => ({ "&amp;": "&", "&lt;": "<", "&gt;": ">", "&nbsp;": " " })[entity]!,
-      );
+    const rawCue = lines.join("\n");
+    const decode = (part: string) =>
+      part
+        .replace(/<[^>]*>/g, "")
+        .replace(
+          /&(?:amp|lt|gt|nbsp);/g,
+          (entity) => ({ "&amp;": "&", "&lt;": "<", "&gt;": ">", "&nbsp;": " " })[entity]!,
+        );
+    const text = decode(rawCue);
+    if (wordTags) {
+      // A timestamp owns only an explicitly delimited word. Never spread a
+      // phrase across its cue, even if the remaining duration looks plausible.
+      const tags = [...rawCue.matchAll(/<((?:\d{2,}:)?[0-5]\d:[0-5]\d[.]\d{3})>/g)];
+      const starts = tags.map((tag) => stamp(tag[1]!));
+      if (
+        tags.length &&
+        starts.every((at, i) => at >= startSample && at <= endSample && (!i || at > starts[i - 1]!))
+      ) {
+        let offset = base + decode(rawCue.slice(0, tags[0]!.index)).length;
+        for (const [i, tag] of tags.entries()) {
+          const part = decode(rawCue.slice(tag.index + tag[0].length, tags[i + 1]?.index));
+          const matches = [
+            ...part.matchAll(/[\p{L}\p{N}][\p{L}\p{M}\p{N}]*(?:['’][\p{L}\p{M}\p{N}]+)*/gu),
+          ];
+          if (matches.length === 1) {
+            const word = matches[0]!;
+            words.set(offset + word.index, {
+              endOffset: offset + word.index + word[0].length,
+              startSample: starts[i]!,
+              endSample: starts[i + 1] ?? endSample,
+            });
+          }
+          offset += part.length;
+        }
+      }
+    }
+    base += text.length + 1;
     if (!text.trim()) throw new Error("Empty subtitle cue");
     texts.push(text);
     timings.push({ startSample, endSample });
@@ -191,5 +253,5 @@ function importSubtitles(raw: string, sampleRate: number, durationSamples: numbe
     previousEnd = endSample;
   }
   if (texts.length === 0) throw new Error("No subtitle cues");
-  return { text: texts.join("\n"), timings };
+  return { text: texts.join("\n"), timings, words };
 }

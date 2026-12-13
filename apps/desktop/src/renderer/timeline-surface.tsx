@@ -24,7 +24,9 @@ export function TimelineSurface({
     onSeek?.();
     clock?.seek(position);
   };
-  const [zoom, setZoom] = useState(1);
+  const [zoom, setZoom] = useState(() =>
+    Math.min(16, Math.max(1, Math.ceil(timeline.chords.length / 14))),
+  );
   const [width, setWidth] = useState(1);
   const [selectedChordId, setSelectedChordId] = useState<string | null>(null);
   const chordRefs = useRef(new Map<string, HTMLButtonElement>());
@@ -194,7 +196,11 @@ export function TimelineSurface({
         onPointerUp={(event) => {
           const start = drag.current;
           if (start === null || start.pointerId !== event.pointerId) return;
-          if (!start.moved) {
+          // A fast drag can release between coalesced pointermove events.
+          if (start.moved || Math.abs(event.clientX - start.x) > 3) {
+            suppressClick.current = true;
+            seek(geometry.scrub(start.position, event.clientX - start.x));
+          } else {
             const left =
               event.currentTarget.getBoundingClientRect().left + event.currentTarget.clientLeft;
             seek(geometry.sampleAt(event.clientX - left, start.position));

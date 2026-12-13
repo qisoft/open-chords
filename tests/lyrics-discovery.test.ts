@@ -95,7 +95,13 @@ it("distinguishes human and automatic subtitle tracks and keeps signed URLs out 
             `var ytInitialPlayerResponse = ${JSON.stringify({ captions: { playerCaptionsTracklistRenderer: { captionTracks: tracks } } })};`,
           )
         : Response.json({
-            events: [{ tStartMs: 100, dDurationMs: 200, segs: [{ utf8: "Hello" }] }],
+            events: [
+              {
+                tStartMs: 100,
+                dDurationMs: 200,
+                segs: [{ utf8: "Hello " }, { utf8: "again", tOffsetMs: 110 }],
+              },
+            ],
           });
     },
   });
@@ -114,7 +120,9 @@ it("distinguishes human and automatic subtitle tracks and keeps signed URLs out 
     provider: "youtube_automatic",
     reference: "youtube:abcdefghijk:en",
   });
-  expect(selected.input.text).toContain("00:00:00.100 --> 00:00:00.300\nHello");
+  expect(selected.input.text).toContain(
+    "00:00:00.100 --> 00:00:00.300\n<00:00:00.100>Hello <00:00:00.210>again",
+  );
   expect(JSON.stringify(selected)).not.toContain("secret");
 });
 
@@ -200,4 +208,83 @@ it("imports json3 cues with leading and repeated newlines without splitting thei
     { startSample: 24000, endSample: 38400 },
   ]);
   expect(() => parseProjectContract(project)).not.toThrow();
+});
+
+it("reissues usable subtitle candidates after the selected track fails to download", async () => {
+  let failed = false;
+  const discovery = await openLyricsDiscovery({
+    stateRoot: await root(),
+    fetch: async (url) => {
+      const endpoint = new URL(url instanceof Request ? url.url : url);
+      if (endpoint.pathname === "/watch") {
+        const captionTracks = ["en", "es"].map((languageCode) => ({
+          languageCode,
+          name: { simpleText: languageCode },
+          baseUrl: "https://www.youtube.com/api/timedtext?v=abcdefghijk&lang=" + languageCode,
+        }));
+        return new Response(
+          `ytInitialPlayerResponse = ${JSON.stringify({ captions: { playerCaptionsTracklistRenderer: { captionTracks } } })};`,
+        );
+      }
+      if (!failed) {
+        failed = true;
+        return new Response(null, { status: 503 });
+      }
+      return Response.json({
+        events: [{ tStartMs: 0, dDurationMs: 500, segs: [{ utf8: "Second track" }] }],
+      });
+    },
+  });
+  const search = () =>
+    discovery.search(
+      { provider: "youtube", query: "abcdefghijk" },
+      "generation_one",
+      "project_one",
+    );
+  const select = (id: string) => discovery.select(id, "generation_one", "project_one");
+  const previous = await search();
+  await expect(select(previous[0]!.id)).rejects.toThrow("provider unavailable");
+  await expect(select(previous[1]!.id)).rejects.toThrow("candidate expired");
+  const refreshed = await search();
+  expect(refreshed[1]!.id).not.toBe(previous[1]!.id);
+  await expect(select(refreshed[1]!.id)).resolves.toMatchObject({ input: { language: "es" } });
+});
+
+it("keeps every line when inline YouTube timestamps alone would exceed the lyrics input limit", async () => {
+  const events = Array.from({ length: 300 }, (_, line) => ({
+    tStartMs: line * 1000,
+    dDurationMs: 1000,
+    segs: Array.from({ length: 10 }, (_word, i) => ({ utf8: "again ", tOffsetMs: i * 100 })),
+  }));
+  const discovery = await openLyricsDiscovery({
+    stateRoot: await root(),
+    fetch: async (url) => {
+      const endpoint = new URL(url instanceof Request ? url.url : url);
+      if (endpoint.pathname === "/watch") {
+        const captionTracks = [
+          {
+            languageCode: "en",
+            name: { simpleText: "English" },
+            baseUrl: "https://www.youtube.com/api/timedtext?v=abcdefghijk",
+          },
+        ];
+        return new Response(
+          `ytInitialPlayerResponse = ${JSON.stringify({ captions: { playerCaptionsTracklistRenderer: { captionTracks } } })};`,
+        );
+      }
+      return Response.json({ events });
+    },
+  });
+  const [candidate] = await discovery.search(
+    { provider: "youtube", query: "abcdefghijk" },
+    "generation_one",
+    "project_one",
+  );
+  const { input } = await discovery.select(candidate!.id, "generation_one", "project_one");
+  expect(input.format).toBe("srt");
+  expect(input.text.length).toBeLessThanOrEqual(64000);
+  expect(input.text.split("\n\n")).toHaveLength(300);
+  expect(input.text).toContain("00:04:59.000 --> 00:05:00.000");
+  expect(input.text.match(/again/g)).toHaveLength(3000);
+  expect(input.text).not.toContain("<00:");
 });

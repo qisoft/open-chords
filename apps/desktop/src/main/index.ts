@@ -18,6 +18,7 @@ import {
   openAcquisitionJobs,
   type AcquisitionJobs,
 } from "./acquisition-jobs.ts";
+import { acquisitionProofFailureChain } from "./acquisition-proof-diagnostics.ts";
 import { EXPECTED_ALIGNMENT_MANIFEST_SHA256 } from "./alignment-build-metadata.ts";
 import { ALIGNMENT_PACKS } from "./alignment-packs.ts";
 import { inspectAlignmentRuntime, packagedAlignmentRuntimeRoot } from "./alignment-runtime.ts";
@@ -27,6 +28,7 @@ import { EXPECTED_CONTAINMENT_MANIFEST_SHA256 } from "./containment-build-metada
 import { blockCpuWorkAfterIncompleteCleanup } from "./cpu-work.ts";
 import { CLEANUP_ARGUMENT, runDataCleanup } from "./data-cleanup.ts";
 import { installDesktopIpc, publishProjectEvent } from "./desktop-ipc.ts";
+import { FusionStore } from "./fusion-store.ts";
 import { LocalMediaService } from "./local-media.ts";
 import { openLyricsDiscovery, type LyricsDiscovery } from "./lyrics-discovery.ts";
 import { ManualUpdates } from "./manual-updates.ts";
@@ -52,9 +54,13 @@ import {
 } from "./renderer-security.ts";
 import { createDesktopWindow, hardenWebContents } from "./shell.ts";
 import { EXPECTED_SIDECAR_MANIFEST_SHA256 } from "./sidecar-build-metadata.ts";
+import { songComparison } from "./song-comparison.ts";
+import { recognizeChords } from "./song-recognition.ts";
 import { presentDesktopWindow } from "./window-lifecycle.ts";
+import { createYouTubeImportLog } from "./youtube-import-log.ts";
 import { IsolatedYouTubePlayer, isYouTubePlayerSession } from "./youtube-player.ts";
 import { YouTubeService } from "./youtube-service.ts";
+import { openYouTubeSong } from "./youtube-song.ts";
 import { YouTubeMetadata } from "./youtube-source.ts";
 
 if (
@@ -188,6 +194,7 @@ if (
   const MEDIA_CLEANUP_TIMEOUT_MS = 30_000;
   const ownsSingleInstance = app.requestSingleInstanceLock();
   let updates: ManualUpdates | null = null;
+  let fusion: FusionStore | undefined;
   let modelStore: ModelStore | null = null;
   let alignmentService: AlignmentService | null = null;
   let lyricsDiscovery: LyricsDiscovery | null = null;
@@ -213,9 +220,9 @@ if (
         dispose: async () => {
           updates?.cancel();
           projectExports?.cancel();
-          youtube?.close();
+          await youtube?.close();
           try {
-            await acquisition?.close();
+            await Promise.all([acquisition?.close(), fusion?.close()]);
           } finally {
             try {
               await alignmentService?.dispose();
@@ -277,8 +284,17 @@ if (
             ? { bridgePath: join(process.resourcesPath, "../MacOS/open-chords-containment-bridge") }
             : {}),
         };
+        const validationRuntime = {
+          ...acquisitionContainment,
+          runtimeRoot: app.isPackaged
+            ? join(packagedNativeRoot, "open-chords-analysis")
+            : join(app.getAppPath(), "dist/analysis-sidecar/open-chords-analysis"),
+          runtimeManifestHash: EXPECTED_SIDECAR_MANIFEST_SHA256,
+        };
+        const importLog = createYouTubeImportLog(stateRoot);
         try {
           acquisition = await openAcquisitionJobs({
+            trace: importLog.trace,
             stateRoot,
             network,
             library: projectLibrary,
@@ -290,25 +306,108 @@ if (
                 : join(app.getAppPath(), "dist/acquisition-runtime/open-chords-acquisition"),
               runtimeManifestHash: EXPECTED_ACQUISITION_MANIFEST_SHA256,
             },
-            validation: {
-              ...acquisitionContainment,
-              runtimeRoot: app.isPackaged
-                ? join(packagedNativeRoot, "open-chords-analysis")
-                : join(app.getAppPath(), "dist/analysis-sidecar/open-chords-analysis"),
-              runtimeManifestHash: EXPECTED_SIDECAR_MANIFEST_SHA256,
-            },
+            validation: validationRuntime,
           });
         } catch (error) {
           const code =
             error instanceof AcquisitionJobsOpenError ? error.code : "cleanup_unverified";
           if (code === "cleanup_unverified") blockCpuWorkAfterIncompleteCleanup();
+          importLog.trace(`initialization_error=${code}`);
           console.warn(`Acquisition unavailable: ${code}`);
         }
+        lyricsDiscovery = await openLyricsDiscovery({ stateRoot, network });
+        const metadata = new YouTubeMetadata({ network });
+        const songOptions = acquisition && {
+          trace: importLog.trace,
+          acquisition,
+          library: projectLibrary,
+          metadata,
+          runtime: validationRuntime,
+          stateRoot,
+        };
+        const offlineCache = await openOfflineMediaCache({ stateRoot });
         youtube = new YouTubeService({
+          offlineCache,
+          analyzeSong: async (id, signal) => {
+            const snapshot = await projectLibrary.getSnapshot(id);
+            if (!snapshot) return false;
+            const { activeView, editLayers, lyricsAlignments } = snapshot.project;
+            if (
+              editLayers.some(
+                (layer) => layer.id === activeView?.editLayerId && layer.transactions.length,
+              ) ||
+              lyricsAlignments.some(
+                (item) => item.id === activeView?.lyricsAlignmentId && item.provenance?.recipe,
+              )
+            )
+              return false;
+            return recognizeChords(
+              { runtime: validationRuntime, library: projectLibrary, stateRoot, signal },
+              id,
+              localMedia,
+              async (revisionId) => {
+                const current = await projectLibrary.readProject(id);
+                if (current.envelope.payload.activeView?.analysisRevisionId === revisionId) return;
+                signal.throwIfAborted();
+                const choice = await dialog.showMessageBox(getOrCreateWindow(), {
+                  message: "Use the new chord analysis?",
+                  detail: songComparison(current, revisionId),
+                  buttons: ["Keep current", "Use new analysis"],
+                  defaultId: 0,
+                  cancelId: 0,
+                  signal,
+                });
+                signal.throwIfAborted();
+                if (choice.response === 1)
+                  await projectLibrary.activateSongRevision(
+                    id,
+                    current.projectRevisionId,
+                    revisionId,
+                  );
+              },
+            ).catch(() => false);
+          },
+          openSong: async (
+            url,
+            onStage,
+            signal,
+            saveOffline,
+            confirmChangedAudio,
+            restoreProjectId,
+          ) => {
+            importLog.trace(
+              `import_started platform=${process.platform} arch=${process.arch} policy=${EXPECTED_ACQUISITION_POLICY_SHA256}`,
+            );
+            if (!songOptions) {
+              importLog.trace("importer_unavailable");
+              return { songMessage: "The audio importer is unavailable in this build." };
+            }
+            try {
+              return await openYouTubeSong(
+                {
+                  ...songOptions,
+                  onStage,
+                  signal,
+                  media: localMedia,
+                  saveOffline,
+                  ...(confirmChangedAudio ? { confirmChangedAudio } : {}),
+                  ...(restoreProjectId ? { restoreProjectId } : {}),
+                },
+                url,
+              );
+            } catch (error) {
+              importLog.trace(`import_error=${acquisitionProofFailureChain(error)}`);
+              throw error;
+            }
+          },
+          openImportLog: async () => {
+            if (await shell.openPath(importLog.path))
+              throw new Error("Import log could not be opened");
+          },
           ...(acquisition ? { acquisition } : {}),
           library: projectLibrary,
           network,
-          metadata: new YouTubeMetadata({ network }),
+          metadata,
           player: new IsolatedYouTubePlayer(),
           openExternal: (url) => shell.openExternal(url),
         });
@@ -319,22 +418,34 @@ if (
           arch: process.arch,
           openExternal: (url) => shell.openExternal(url),
         });
-        lyricsDiscovery = await openLyricsDiscovery({ stateRoot, network });
-        recordStartupStage("alignment_runtime");
-        const runtime = await inspectAlignmentRuntime(
-          app.isPackaged
-            ? packagedAlignmentRuntimeRoot(process.resourcesPath)
-            : join(app.getAppPath(), "dist/alignment-runtime/open-chords-alignment"),
-          EXPECTED_ALIGNMENT_MANIFEST_SHA256,
-        );
+        const runtimeRoot = app.isPackaged
+          ? packagedAlignmentRuntimeRoot(process.resourcesPath)
+          : join(app.getAppPath(), "dist/alignment-runtime/open-chords-alignment");
+        let runtimeInspection: ReturnType<typeof inspectAlignmentRuntime> | undefined;
+        function getRuntime() {
+          if (!runtimeInspection) {
+            if (startupDiagnostics) console.info("Alignment runtime inspection started");
+            runtimeInspection = inspectAlignmentRuntime(
+              runtimeRoot,
+              EXPECTED_ALIGNMENT_MANIFEST_SHA256,
+            );
+          }
+          return runtimeInspection;
+        }
         recordStartupStage("model_store");
         modelStore = await openModelStore({
           stateRoot,
           packs: ALIGNMENT_PACKS,
-          runtime: runtime.available ? runtime.id : "unavailable",
+          runtime: async () => {
+            const runtime = await getRuntime();
+            return runtime.available ? runtime.id : undefined;
+          },
           network,
         });
+        const resources = app.isPackaged ? process.resourcesPath : join(app.getAppPath(), "dist");
+        fusion = await FusionStore.open(stateRoot, network, join(resources, "fusion"));
         const localMedia = new LocalMediaService({
+          offlineCache,
           library: projectLibrary,
           pickFile: async () => {
             const result = await dialog.showOpenDialog(getOrCreateWindow(), {
@@ -363,7 +474,7 @@ if (
         });
         recordStartupStage("archive_cache");
         const archiveImports = new ProjectArchiveImports({
-          cache: await openOfflineMediaCache({ stateRoot }),
+          cache: offlineCache,
           library: projectLibrary,
           pickArchive: async () => {
             const result = await dialog.showOpenDialog(getOrCreateWindow(), {
@@ -393,6 +504,11 @@ if (
               : {}),
           });
           alignmentService = await openAlignmentService({
+            fusion,
+            containment: {
+              root: join(resources, "containment"),
+              hash: EXPECTED_CONTAINMENT_MANIFEST_SHA256,
+            },
             runtimeManifestHash: EXPECTED_ALIGNMENT_MANIFEST_SHA256,
             stateRoot,
             modelStore,
@@ -401,9 +517,7 @@ if (
             media: localMedia,
             worker: createContainedAlignmentWorker({
               stateRoot,
-              runtimeRoot: app.isPackaged
-                ? packagedAlignmentRuntimeRoot(process.resourcesPath)
-                : join(app.getAppPath(), "dist/alignment-runtime/open-chords-alignment"),
+              runtimeRoot,
               runtimeManifestHash: EXPECTED_ALIGNMENT_MANIFEST_SHA256,
               containmentRoot: app.isPackaged
                 ? join(process.resourcesPath, "containment")
@@ -429,9 +543,11 @@ if (
         }
         installRendererProtocol(join(__dirname, "../renderer"), localMedia);
         powerMonitor.on("suspend", () => {
+          void youtube?.setSuspended(true);
           void alignmentService?.setSuspended(true).catch(() => app.exit(1));
         });
         powerMonitor.on("resume", () => {
+          void youtube?.setSuspended(false);
           void alignmentService?.setSuspended(false).catch(() => app.exit(1));
         });
         projectLibrary.subscribe(({ projectId, projectRevisionId, sequence }) => {
@@ -461,8 +577,9 @@ if (
           ...(alignmentService ? { alignment: alignmentService } : {}),
           models: {
             store: modelStore,
+            fusion,
             network,
-            runtime,
+            getRuntime,
             references: () => projectLibrary.listModelReferences(),
           },
           lyrics: { discovery: lyricsDiscovery, openExternal: (url) => shell.openExternal(url) },

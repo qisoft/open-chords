@@ -1,4 +1,4 @@
-import { pianoDiagramPack, stringDiagramPacks } from "./diagram-packs.ts";
+import { fifthStringShapes, pianoDiagramPack, stringDiagramPacks } from "./diagram-packs.ts";
 import { pitchClassNumber } from "./presentation.ts";
 import { ChordValueSchema, type ChordValue } from "./schema.ts";
 
@@ -17,12 +17,18 @@ export function chordDiagram(
     kind: "unavailable",
     reason: "No diagram in this pack; the full chord symbol is retained.",
   } as const;
-  if (value.additions.length > 0 || value.alterations.length > 0 || value.omissions.length > 0)
-    return unavailable;
-  const dominant =
-    value.quality === "major" && value.extensions.length === 1 && value.extensions[0] === "7";
-  if (value.extensions.length > 0 && !dominant) return unavailable;
-  const quality = dominant ? "dominant7" : value.quality;
+  if (value.alterations.length || value.omissions.length) return unavailable;
+  const add9 =
+    value.quality === "major" &&
+    value.additions.length === 1 &&
+    value.additions[0] === "add9" &&
+    !value.extensions.length;
+  if (value.additions.length && !add9) return unavailable;
+  const seventh = value.extensions.length === 1 && value.extensions[0] === "7";
+  const dominant = value.quality === "major" && seventh;
+  const suspended = value.quality === "sus4" && seventh;
+  if (value.extensions.length && !dominant && !suspended) return unavailable;
+  const quality = add9 ? "add9" : dominant ? "dominant7" : suspended ? "sevenSus4" : value.quality;
   const root = pitchClassNumber(value.root);
   if (instrument === "piano") {
     const intervals = pianoDiagramPack.intervals[quality];
@@ -39,23 +45,27 @@ export function chordDiagram(
     quality !== "minor" &&
     quality !== "major7" &&
     quality !== "minor7" &&
+    quality !== "sus4" &&
+    quality !== "sevenSus4" &&
+    quality !== "add9" &&
     quality !== "dominant7"
   )
     return unavailable;
-  const shape = pack.shapes[quality];
   const offset = (root - pack.root + 12) % 12;
-  const frets = shape.frets.map((fret) => fret + offset);
-  if (
-    value.bass !== undefined &&
-    Math.min(...frets.map((fret, index) => pack.tuning[index]! + fret)) % 12 !==
-      pitchClassNumber(value.bass)
-  )
-    return unavailable;
+  const fromA = (root - 9 + 12) % 12;
+  const useA = instrument === "guitar" && fromA < offset;
+  const shape = useA ? { frets: fifthStringShapes[quality], barre: 0 } : pack.shapes[quality];
+  const shift = useA ? fromA : offset;
+  const frets = shape.frets.map((fret) => (fret < 0 ? fret : fret + shift));
+  if (value.bass !== undefined) {
+    const sounding = frets.flatMap((fret, index) => (fret < 0 ? [] : [pack.tuning[index]! + fret]));
+    if (Math.min(...sounding) % 12 !== pitchClassNumber(value.bass)) return unavailable;
+  }
   return {
     kind: "strings",
     packId: pack.id,
     tuning: [...pack.tuning],
     frets,
-    barre: shape.barre + offset === 0 ? null : shape.barre + offset,
+    barre: shape.barre + shift === 0 ? null : shape.barre + shift,
   };
 }

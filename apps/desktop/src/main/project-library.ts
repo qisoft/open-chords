@@ -46,6 +46,7 @@ import {
   type AcquiredSnapshotPublication,
 } from "./acquired-snapshots.ts";
 import { syncDirectory } from "./filesystem-durability.ts";
+import type { OfflineMediaRange } from "./offline-media-cache.ts";
 import {
   ExportReceiptSchema,
   locatorMatchesSourceIdentity,
@@ -325,6 +326,43 @@ export class ProjectLibrary {
     });
   }
 
+  // Project records can come from an archive. Only locally acquired snapshots
+  // are independent evidence of the recording's canonical fingerprint.
+  hasAcquiredYouTubeRecording(sourceId: string, fingerprint: string, durationSamples: number) {
+    return this.#acquiredCatalog.some(
+      (source) =>
+        source.id === sourceId &&
+        source.snapshots.some(
+          (snapshot) =>
+            snapshot.canonicalAudioFingerprint === fingerprint &&
+            snapshot.durationSamples === durationSamples,
+        ),
+    );
+  }
+
+  hasIndependentRecording(range: OfflineMediaRange, kind: "local_file" | "youtube") {
+    if (range.startSourceSample !== 0 || range.sampleRate !== 48000) return false;
+    if (kind === "youtube")
+      return this.hasAcquiredYouTubeRecording(
+        range.sourceId,
+        range.canonicalAudioFingerprint,
+        range.endSourceSample,
+      );
+    // A verified locator retains its observation even after the original moves.
+    // Older locators only identify file bytes, not the canonical PCM.
+    return (
+      this.#locatorCatalog
+        .get(range.sourceId)
+        ?.some(
+          (locator) =>
+            locator.kind === "local_file" &&
+            locator.verifiedAudio?.sourceSnapshotId === range.sourceSnapshotId &&
+            locator.verifiedAudio.canonicalAudioFingerprint === range.canonicalAudioFingerprint &&
+            locator.verifiedAudio.durationSamples === range.endSourceSample,
+        ) ?? false
+    );
+  }
+
   async listYouTubeSources() {
     return this.#allYouTubeSources();
   }
@@ -502,6 +540,28 @@ export class ProjectLibrary {
     });
   }
 
+  songSummary(id: string) {
+    const stored = this.#entries.get(id)?.revision?.payload;
+    if (!stored) return undefined;
+    const project = stored.envelope.payload;
+    const song = project.extensions["openchords.youtube"];
+    const path = stored.records.sources
+      .find((source) => source.id === stored.records.projectRange.sourceId)
+      ?.locators.find((locator) => locator.kind === "local_file")?.path;
+    const title =
+      song && typeof song === "object" && "title" in song && typeof song.title === "string"
+        ? song.title
+        : path
+          ? basename(path)
+          : id;
+    return {
+      title: title.slice(0, 500),
+      durationSeconds: project.durationSamples / project.sampleRate,
+      hasLyrics: !!project.activeView?.lyricsDocumentId,
+      chordsReady: !!project.activeView,
+    };
+  }
+
   listProjects(): ProjectLibraryListEntry[] {
     return [...this.#entries.entries()]
       .map(([projectId, entry]) => ({
@@ -570,15 +630,29 @@ export class ProjectLibrary {
   #findSource(
     matches: (source: ProjectOwnedRecords["sources"][number]) => boolean,
   ): ProjectOwnedRecords["sources"][number] | undefined {
+    // A project retains only its own Snapshot subset. Source and Snapshot
+    // identity conflicts have already been rejected by the authority index.
+    type Source = ProjectOwnedRecords["sources"][number];
+    let retained: Source | undefined;
+    const snapshots = new Map<string, Source["snapshots"][number]>();
+    const observations = new Map<string, Source["metadataObservations"][number]>();
     for (const entry of this.#entries.values()) {
       if (entry.location !== "active" || entry.status !== "active" || entry.revision === undefined)
         continue;
-      const source = this.#recordsWithCurrentLocators(entry.revision.payload.records).sources.find(
-        matches,
-      );
-      if (source !== undefined) return structuredClone(source);
+      const source = entry.revision.payload.records.sources.find(matches);
+      if (!source) continue;
+      retained ??= source;
+      for (const snapshot of source.snapshots) snapshots.set(snapshot.id, snapshot);
+      for (const observation of source.metadataObservations)
+        observations.set(observation.id, observation);
     }
-    return undefined;
+    if (!retained) return undefined;
+    return structuredClone({
+      ...retained,
+      locators: this.#locatorCatalog.get(retained.id) ?? retained.locators,
+      snapshots: [...snapshots.values()],
+      metadataObservations: [...observations.values()],
+    });
   }
 
   async createProject(input: {
@@ -674,6 +748,7 @@ export class ProjectLibrary {
   }
 
   async getSnapshot(projectId: string): Promise<{
+    compatibility?: "read_only" | "writable";
     eventSequence: number;
     project: ProjectContract;
     projectRevisionId: string;
@@ -683,6 +758,7 @@ export class ProjectLibrary {
     if (entry.status === "damaged" || entry.revision === undefined)
       throw new ProjectLibraryDamagedError(projectId);
     return {
+      ...(entry.compatibility === "read_only" ? { compatibility: entry.compatibility } : {}),
       eventSequence: entry.revision.pointer.sequence,
       project: structuredClone(entry.revision.payload.envelope.payload),
       projectRevisionId: entry.revision.revision.projectRevisionId,
@@ -1152,8 +1228,8 @@ export class ProjectLibrary {
         hash: expectedManifestHash,
         manifest: input.manifest,
       });
-      if (project.activeView === null) {
-        const editLayerId = `edit_${randomUUID().replaceAll("-", "")}`;
+      if (!project.activeView) {
+        const editLayerId = "edit_" + randomUUID().replaceAll("-", "");
         project.editLayers.push({
           analysisRevisionId: candidate.id,
           id: editLayerId,
@@ -1187,6 +1263,78 @@ export class ProjectLibrary {
         "analysis_publication",
       );
       return { projectRevisionId: next.revision.projectRevisionId };
+    });
+  }
+
+  async activateSongRevision(
+    projectId: string,
+    expectedProjectRevisionId: string,
+    revisionId: string,
+  ) {
+    return this.#serializeMutation(async () => {
+      const entry = this.#requireWritableEntry(projectId, expectedProjectRevisionId);
+      const project = structuredClone(entry.revision.payload.envelope.payload);
+      const candidate = project.analysisRevisions.find((item) => item.id === revisionId);
+      if (!candidate) throw new Error("Missing analysis revision");
+      if (project.activeView?.analysisRevisionId === revisionId) return;
+      const active = project.activeView;
+      const alignment = project.lyricsAlignments.find(
+        (item) => item.id === active?.lyricsAlignmentId,
+      );
+      if (
+        active &&
+        (project.editLayers.find((layer) => layer.id === active.editLayerId)?.transactions.length ||
+          alignment?.provenance?.recipe)
+      )
+        throw new Error("Cannot replace edited analysis");
+      {
+        const editLayerId = `edit_${randomUUID().replaceAll("-", "")}`;
+        project.editLayers.push({
+          analysisRevisionId: candidate.id,
+          id: editLayerId,
+          transactions: [],
+        });
+        // Imported line timings belong to the same immutable recording range.
+        // Keep the original alignment and layer intact for revision recovery.
+        const nextAlignment = alignment && {
+          ...alignment,
+          id: "alignment_" + randomUUID().replaceAll("-", ""),
+          analysisRevisionId: candidate.id,
+        };
+        if (nextAlignment) project.lyricsAlignments.push(nextAlignment);
+        project.activeView = {
+          ...(nextAlignment
+            ? {
+                lyricsDocumentId: nextAlignment.lyricsDocumentId,
+                lyricsAlignmentId: nextAlignment.id,
+              }
+            : {}),
+          analysisRevisionId: candidate.id,
+          editHistoryPosition: 0,
+          editLayerId,
+          presentation: active?.presentation ?? {
+            beginnerView: false,
+            enharmonicPreference: "contextual",
+            transposeSemitones: 0,
+          },
+        };
+      }
+      const payload = buildStoredPayload({
+        envelope: {
+          ...entry.revision.payload.envelope,
+          payload: parseProjectContract(
+            reconcilePracticeState(entry.revision.payload.envelope.payload, project),
+          ),
+        },
+        records: entry.revision.payload.records,
+      });
+      await this.#commitPayload(
+        projectId,
+        payload,
+        expectedProjectRevisionId,
+        entry.revision.pointer.sequence + 1,
+        "analysis_publication",
+      );
     });
   }
 
@@ -1608,23 +1756,22 @@ export class ProjectLibrary {
       await this.#quarantineInvalidCatalogs([join(this.#activeRoot, "youtube-sources.json")]);
       this.#youtubeCatalog = [];
     }
-    const accepted: ProjectOwnedRecords["sources"] = [];
-    const projectSources = [...entries.values()].flatMap(
-      (entry) => entry.revision?.payload.records.sources ?? [],
-    );
+    // Each acquisition has one immutable Snapshot and no metadata. Reuse
+    // the authority index across the scan instead of rebuilding it per entry.
+    const accept = sourceAuthorityIndex(entries);
+    for (const source of this.#youtubeCatalog) accept(source);
+    const accepted = new Map<string, ProjectOwnedRecords["sources"][number]>();
     for (const candidate of await readAcquiredSources(this.#activeRoot)) {
       try {
-        assertSourceAuthorityAgainstEntries({ sources: [candidate] }, entries, [
-          ...this.#youtubeCatalog,
-          ...accepted,
-        ]);
-        mergeYouTubeSources(projectSources, this.#youtubeCatalog, accepted, [candidate]);
-        accepted.push(candidate);
+        accept(candidate);
+        const existing = accepted.get(candidate.id);
+        if (existing) existing.snapshots.push(...candidate.snapshots);
+        else accepted.set(candidate.id, candidate);
       } catch {
         // A conflicting immutable entry cannot invalidate verified Projects or metadata.
       }
     }
-    this.#acquiredCatalog = accepted;
+    this.#acquiredCatalog = [...accepted.values()];
     for (const [projectId, failure] of this.#migrationFailures) {
       const entry = entries.get(projectId);
       if (entry !== undefined) entry.migrationFailure = failure;
@@ -2604,6 +2751,12 @@ function assertSourceAuthorityAgainstEntries(
   entries: ReadonlyMap<string, LibraryEntry>,
   additionalSources: ProjectOwnedRecords["sources"] = [],
 ): void {
+  const accept = sourceAuthorityIndex(entries);
+  for (const source of additionalSources) accept(source);
+  for (const source of records.sources) accept(source);
+}
+
+function sourceAuthorityIndex(entries: ReadonlyMap<string, LibraryEntry>) {
   const sourceIdToIdentity = new Map<string, string>();
   const identityToSourceId = new Map<string, string>();
   const snapshotById = new Map<string, string>();
@@ -2620,7 +2773,7 @@ function assertSourceAuthorityAgainstEntries(
         observationById.set(observation.id, canonicalSerialize(observation));
     }
   }
-  for (const source of [...additionalSources, ...records.sources]) {
+  return (source: ProjectOwnedRecords["sources"][number]) => {
     const identity = sourceIdentityKey(source.identity);
     const establishedIdentity = sourceIdToIdentity.get(source.id);
     if (establishedIdentity !== undefined && establishedIdentity !== identity)
@@ -2646,7 +2799,7 @@ function assertSourceAuthorityAgainstEntries(
     }
     sourceIdToIdentity.set(source.id, identity);
     identityToSourceId.set(identity, source.id);
-  }
+  };
 }
 
 function sourceIdentityKey(identity: ProjectOwnedRecords["sources"][number]["identity"]): string {

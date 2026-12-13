@@ -1,7 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
-import { createReadStream } from "node:fs";
-import { cp, lstat, mkdir, writeFile, open, opendir, rm } from "node:fs/promises";
-import { join } from "node:path";
+import { createReadStream, createWriteStream } from "node:fs";
+import { lstat, mkdir, writeFile, open, opendir, rm } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { pipeline } from "node:stream/promises";
 
 import { canonicalSerialize } from "@open-chords/domain";
 
@@ -9,11 +10,12 @@ import { AlignmentExecutionError } from "./alignment-failure.ts";
 import type { AlignmentWorker } from "./alignment-jobs.ts";
 import { inspectAlignmentRuntime } from "./alignment-runtime.ts";
 import { readBoundedFile } from "./bounded-file.ts";
-import { CpuWorkCleanupFailure } from "./cpu-work.ts";
+import { blockCpuWorkAfterIncompleteCleanup, CpuWorkCleanupFailure } from "./cpu-work.ts";
 import { syncDirectory } from "./filesystem-durability.ts";
 import type { LocalMediaService } from "./local-media.ts";
 import type { ModelStore } from "./model-store.ts";
 import {
+  packagedWorkspaceFailureCode,
   preparePackagedWorkspace,
   cleanupPackagedWorkspace,
 } from "./packaged-sidecar-proof-workspace.ts";
@@ -39,16 +41,17 @@ type Options = {
 
 export function createContainedAlignmentWorker(options: Options): AlignmentWorker {
   return async (input) => {
+    const signal = AbortSignal.any([input.signal, AbortSignal.timeout(30 * 60 * 1000)]);
+    signal.throwIfAborted();
     if (input.recipe.runtimeManifestHash !== options.runtimeManifestHash)
       throw new AlignmentExecutionError("integrity");
     if (
-      !(await inspectAlignmentRuntime(options.runtimeRoot, options.runtimeManifestHash)).available
+      !(await inspectAlignmentRuntime(options.runtimeRoot, options.runtimeManifestHash, signal))
+        .available
     )
       throw new AlignmentExecutionError("integrity");
     if (process.platform !== "darwin" && process.platform !== "win32")
       throw new Error("Native Alignment runtime is unsupported");
-    const signal = AbortSignal.any([input.signal, AbortSignal.timeout(30 * 60 * 1000)]);
-    signal.throwIfAborted();
     let containment;
     try {
       containment = verifyContainmentRuntime(
@@ -63,7 +66,8 @@ export function createContainedAlignmentWorker(options: Options): AlignmentWorke
     const source = await options.media.getAnalysisSource(input.recipe.projectId);
     if (source.canonicalAudioFingerprint !== input.recipe.canonicalAudioFingerprint)
       throw new Error("Alignment Source identity changed");
-    const packs = await options.modelStore.list();
+    signal.throwIfAborted();
+    const packs = await options.modelStore.list(signal);
     const pack = packs.find((item) => item.id === input.recipe.packId);
     if (
       !pack?.installed ||
@@ -76,35 +80,29 @@ export function createContainedAlignmentWorker(options: Options): AlignmentWorke
     const dictionary = pack.artifacts.find((item) => item.format === "file");
     if (!acoustic || !dictionary) throw new Error("Alignment pack is incomplete");
     await input.reportStage("staging");
-    const journal = await journalRoot(options.stateRoot);
-    const identifier = randomUUID();
-    const marker = join(journal, identifier);
-    const handle = await open(marker, "wx", 0o600);
-    try {
-      await handle.sync();
-    } finally {
-      await handle.close();
-    }
-    await syncDirectory(journal);
-    const prepared = preparePackagedWorkspace(
+    signal.throwIfAborted();
+    const { prepared, marker, journal } = await prepareAlignmentWorkspace(
+      options.stateRoot,
       process.platform,
       containment.helperPath,
       options.runtimeRoot,
-      identifier,
     );
     let client: SidecarClient | undefined;
     let reaped = true;
     try {
       if (
-        !(await inspectAlignmentRuntime(prepared.runtimeRoot, options.runtimeManifestHash))
+        !(await inspectAlignmentRuntime(prepared.runtimeRoot, options.runtimeManifestHash, signal))
           .available
       )
         throw new AlignmentExecutionError("integrity");
       await mkdir(join(prepared.workspace, "temporary"), { recursive: true, mode: 0o700 });
       const dimensions = await options.media.stageAnalysisInput({
+        expectedSource: source,
+        signal,
         projectId: input.recipe.projectId,
         destinationPath: join(prepared.workspace, "audio.wav"),
       });
+      signal.throwIfAborted();
       if (
         dimensions.durationSamples !== input.recipe.durationSamples ||
         dimensions.sampleRate !== input.recipe.sampleRate
@@ -114,24 +112,30 @@ export function createContainedAlignmentWorker(options: Options): AlignmentWorke
         [acoustic, "acoustic"],
         [dictionary, "dictionary.dict"],
       ] as const) {
-        const sourcePath = await options.modelStore.resolve(artifact);
+        signal.throwIfAborted();
+        const sourcePath = await options.modelStore.resolve(artifact, signal);
         if (!sourcePath) throw new Error("Exact Alignment artifact is unavailable");
-        await cp(sourcePath, join(prepared.workspace, destination), {
-          recursive: true,
-          dereference: false,
-          errorOnExist: true,
-          force: false,
-        });
         const files = artifact.files ?? [
           { path: "", bytes: artifact.bytes, sha256: artifact.sha256 },
         ];
         for (const file of files) {
+          signal.throwIfAborted();
+          const modelFile = join(sourcePath, file.path);
+          const sourceStat = await lstat(modelFile);
+          if (!sourceStat.isFile() || sourceStat.size !== file.bytes)
+            throw new AlignmentExecutionError("integrity");
           const path = join(prepared.workspace, destination, file.path);
+          await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+          await pipeline(
+            createReadStream(modelFile),
+            createWriteStream(path, { flags: "wx", mode: 0o600 }),
+            { signal },
+          );
           const stat = await lstat(path);
           if (
             !stat.isFile() ||
             stat.size !== file.bytes ||
-            (await digestFile(path)) !== file.sha256
+            (await digestFile(path, signal)) !== file.sha256
           )
             throw new AlignmentExecutionError("integrity");
         }
@@ -139,8 +143,8 @@ export function createContainedAlignmentWorker(options: Options): AlignmentWorke
       const request = canonicalSerialize({
         recipe: input.recipe,
         recipeHash: input.recipeHash,
-        document: input.document,
-        audioHash: await digestFile(join(prepared.workspace, "audio.wav")),
+        document: { ...input.document, language: pack.language },
+        audioHash: await digestFile(join(prepared.workspace, "audio.wav"), signal),
       });
       if (Buffer.byteLength(request) > 256 * 1024)
         throw new Error("Alignment input exceeds the protocol bound");
@@ -226,7 +230,44 @@ export function createContainedAlignmentWorker(options: Options): AlignmentWorke
   };
 }
 
-async function cleanupAlignment(
+/** Song recognition and both lyric engines share this recoverable workspace namespace. */
+export async function prepareAlignmentWorkspace(
+  stateRoot: string,
+  platform: "darwin" | "win32",
+  helperPath: string,
+  runtimeRoot: string | null,
+) {
+  const journal = await journalRoot(stateRoot);
+  const identifier = randomUUID();
+  const marker = join(journal, identifier);
+  const handle = await open(marker, "wx", 0o600);
+  let preparing = false;
+  try {
+    try {
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+    await syncDirectory(journal);
+    preparing = true;
+    const prepared = preparePackagedWorkspace(platform, helperPath, runtimeRoot, identifier);
+    return { prepared, marker, journal };
+  } catch (error) {
+    await finishJournalEntry(marker, journal, () => {
+      if (!preparing) return;
+      // The Windows helper already attempted destruction. Only an isolated
+      // setup failure confirms it succeeded. Keep the marker for all other cases.
+      if (platform === "win32") {
+        if (!packagedWorkspaceFailureCode(error)?.startsWith("setup_")) throw error;
+      } else {
+        cleanupPackagedWorkspace(platform, helperPath, identifier);
+      }
+    });
+    throw error;
+  }
+}
+
+export async function cleanupAlignment(
   client: SidecarClient | undefined,
   prepared: ReturnType<typeof preparePackagedWorkspace>,
   marker: string,
@@ -236,10 +277,28 @@ async function cleanupAlignment(
   if (!reaped) throw new CpuWorkCleanupFailure();
   try {
     await client?.dispose();
-    prepared.cleanup();
+  } catch {
+    throw new CpuWorkCleanupFailure();
+  }
+  await cleanupJournaledWorkspace({ prepared, marker, journal });
+}
+
+export async function cleanupJournaledWorkspace({
+  prepared,
+  marker,
+  journal,
+}: Awaited<ReturnType<typeof prepareAlignmentWorkspace>>) {
+  await finishJournalEntry(marker, journal, () => prepared.cleanup());
+}
+
+async function finishJournalEntry(marker: string, journal: string, cleanup: () => void) {
+  try {
+    cleanup();
     await rm(marker);
     await syncDirectory(journal);
   } catch {
+    // The song workspace can outlive the analyzer's CPU slot.
+    blockCpuWorkAfterIncompleteCleanup();
     throw new CpuWorkCleanupFailure();
   }
 }
@@ -280,8 +339,8 @@ export async function recoverAlignmentWorkspaces(
   }
 }
 
-async function digestFile(path: string) {
+async function digestFile(path: string, signal: AbortSignal) {
   const digest = createHash("sha256");
-  for await (const chunk of createReadStream(path)) digest.update(chunk);
+  for await (const chunk of createReadStream(path, { signal })) digest.update(chunk);
   return digest.digest("hex");
 }

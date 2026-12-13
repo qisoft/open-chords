@@ -28,7 +28,7 @@ YouTube's [desktop client identity requirement](https://developers.google.com/yo
 
 Pull-request CI runs deterministic installed tests. An explicit `workflow_dispatch` run also executes the live installed observation on both native profiles and fails if that observation fails. Live evidence remains required for this frontier's installed acceptance; it is not required on every pull-request runner. A provider outage is a failed observation, not proof that playback works on that platform.
 
-Metadata and playback provide no acquisition verdict. Local-file ingestion remains the analysis path; isolated acquisition is a separate implementation issue.
+The main window accepts a YouTube video URL through **Open song**. The acquisition worker imports the recording into the project library. The editor uses the local analysis pipeline for chords and checks video captions and LRCLIB for lyrics. Imported songs can be reopened from the library. The isolated playback observations below cover the separate player API.
 
 ## Recorded observation
 

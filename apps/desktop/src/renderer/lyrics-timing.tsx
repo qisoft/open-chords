@@ -9,16 +9,53 @@ import {
   resolveLyricsAnchors,
   type EditTransaction,
 } from "@open-chords/domain";
-import { useEffect, useRef, useState } from "react";
+import { Check, RotateCcw, Timer, TimerOff } from "lucide-react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+
+function AlignmentOptions({ studio, children }: { studio: boolean; children: React.ReactNode }) {
+  return studio ? (
+    <details>
+      <summary>Automatic alignment &amp; results</summary>
+      {children}
+    </details>
+  ) : (
+    <>{children}</>
+  );
+}
 
 export function LyricsTiming({
+  savingLyrics = false,
+  onDirty,
   api,
+  cue,
+  studio = false,
+  visible = true,
+  quick = false,
+  available = true,
   snapshot,
 }: {
+  savingLyrics?: boolean;
+  onDirty?: ((dirty: boolean) => void) | undefined;
+  studio?: boolean;
+  visible?: boolean;
+  quick?: boolean;
+  available?: boolean;
+  cue?: { id: string } | undefined;
   api: OpenChordsDesktopApi;
   snapshot: ProjectSnapshotResponse;
 }) {
-  const [open, setOpen] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const markDirty = useCallback(
+    (dirty: boolean) => {
+      setEditing(dirty);
+      onDirty?.(dirty);
+    },
+    [onDirty],
+  );
+  const [open, setOpen] = useState(quick || studio);
+  useEffect(() => {
+    if (cue) setOpen(true);
+  }, [cue]);
   const [jobs, setJobs] = useState<AlignmentJobSummary[]>([]);
   const [pending, setPending] = useState(false);
   const [message, setMessage] = useState("");
@@ -27,7 +64,7 @@ export function LyricsTiming({
   const active = project.activeView;
   const document = project.lyricsDocuments.find((item) => item.id === active?.lyricsDocumentId);
   useEffect(() => {
-    if (!open) return undefined;
+    if (!open || !visible) return undefined;
     let live = true;
     let timer: ReturnType<typeof setTimeout>;
     const refresh = async () => {
@@ -49,7 +86,7 @@ export function LyricsTiming({
       live = false;
       clearTimeout(timer);
     };
-  }, [api, open, project.id]);
+  }, [api, open, project.id, visible]);
   async function perform(action: AlignmentAction) {
     version.current++;
     setPending(true);
@@ -75,128 +112,173 @@ export function LyricsTiming({
       item.analysisRevisionId === active?.analysisRevisionId,
   );
   return (
-    <section className="lyrics-timing" aria-label="Alignment Jobs">
-      <button
-        type="button"
-        className="secondary-button"
-        aria-expanded={open}
-        disabled={!document || !active}
-        onClick={() => setOpen(!open)}
-      >
-        Lyrics timing
-      </button>
+    <section inert={savingLyrics} className="lyrics-timing" aria-label="Alignment Jobs">
+      {!quick && !studio && (
+        <button
+          type="button"
+          className="secondary-button"
+          aria-expanded={open}
+          disabled={!document || !active || editing}
+          onClick={() => setOpen(!open)}
+        >
+          <Timer size={16} aria-hidden="true" /> Lyrics timing
+        </button>
+      )}
       {open && (
         <>
-          <p>
-            Align the selected lyrics locally. Word timing is experimental; review it before
-            practising.
-          </p>
-          <button
-            type="button"
-            disabled={
-              pending ||
-              relevant.some(
-                (job) => job.state === "running" || job.state === "queued" || job.cleanupPending,
-              )
-            }
-            onClick={() =>
-              void perform({
-                type: "start",
-                projectId: project.id,
-                expectedProjectRevisionId: snapshot.projectRevisionId,
-              })
-            }
-          >
-            Align lyrics
-          </button>
-          <ul aria-label="Alignment job history">
-            {relevant.map((job) => (
-              <li key={job.id}>
-                <span>
-                  {job.state.replaceAll("_", " ")}
-                  {job.state === "running" && job.stage
-                    ? ` · ${job.stage.replaceAll("_", " ")}`
-                    : ""}
-                  {job.cleanupPending ? " · finishing cleanup" : ""}
-                  {job.state === "running" ? ` · ${Math.floor(job.elapsedMs / 1000)}s elapsed` : ""}
-                </span>
-                {job.blockedReasons.includes("missing_pack") && (
-                  <p>Install the selected language pack in Language packs, then retry.</p>
-                )}
-                {job.blockedReasons.includes("missing_runtime") && (
-                  <p>
-                    This Job requires its original Alignment runtime. Use Align lyrics to request a
-                    result with the installed app.
-                  </p>
-                )}
-                {job.blockedReasons.includes("unsupported_language") && (
-                  <p>Alignment is available for English and Russian lyrics.</p>
-                )}
-                {job.blockedReasons.includes("runtime_failure") && (
-                  <p>
-                    Alignment stopped after a runtime or validation failure. Restart the app before
-                    explicitly retrying; repair the installation if this repeats.
-                  </p>
-                )}
-                {job.state === "running" || job.state === "queued" ? (
-                  <button
-                    type="button"
-                    disabled={pending}
-                    onClick={() =>
-                      void perform({ type: "cancel", projectId: project.id, jobId: job.id })
-                    }
-                  >
-                    Cancel alignment
-                  </button>
-                ) : (
-                  job.state !== "succeeded" && (
-                    <button
-                      type="button"
-                      disabled={pending || job.cleanupPending || job.circuitOpen}
-                      onClick={() =>
-                        void perform({ type: "retry", projectId: project.id, jobId: job.id })
-                      }
-                    >
-                      Retry alignment
-                    </button>
-                  )
-                )}
-              </li>
-            ))}
-          </ul>
-          <label>
-            Timing result{" "}
-            <select
-              value={active?.lyricsAlignmentId ?? ""}
-              disabled={pending}
-              onChange={(event) =>
-                void perform({
-                  type: "select",
-                  projectId: project.id,
-                  expectedProjectRevisionId: snapshot.projectRevisionId,
-                  alignmentId: event.target.value,
-                })
-              }
-            >
-              <option value="" disabled>
-                Choose a result
-              </option>
-              {results.map((result, index) => (
-                <option key={result.id} value={result.id}>
-                  {result.provenance
-                    ? `Local alignment ${index + 1} · review needed`
-                    : `Supplied timing ${index + 1}`}
-                </option>
-              ))}
-            </select>
-          </label>
-          {document && active && (
+          {!quick && document && active && (
             <TimingCorrection
+              onDirty={markDirty}
+              studio={studio}
+              cue={cue}
               key={`${project.id}:${document.id}:${active.analysisRevisionId}:${active.lyricsAlignmentId ?? "untimed"}`}
               api={api}
               snapshot={snapshot}
             />
           )}
+          {studio && !document && <p>Choose lyrics in the Lyrics tab to edit timing.</p>}
+          <AlignmentOptions studio={studio}>
+            {!quick && !studio && (
+              <p>
+                Align the selected lyrics locally. Word timing is experimental; review it before
+                practising.
+              </p>
+            )}
+            {available && (
+              <button
+                type="button"
+                disabled={
+                  pending ||
+                  relevant.some(
+                    (job) =>
+                      job.state === "running" || job.state === "queued" || job.cleanupPending,
+                  )
+                }
+                onClick={() =>
+                  void perform({
+                    type: "start",
+                    projectId: project.id,
+                    expectedProjectRevisionId: snapshot.projectRevisionId,
+                  })
+                }
+              >
+                Align lyrics
+              </button>
+            )}
+            <ul aria-label="Alignment job history">
+              {relevant.map((job) => (
+                <li key={job.id}>
+                  <span>
+                    {job.state.replaceAll("_", " ")}
+                    {job.state === "running" && job.stage
+                      ? ` · ${job.stage.replaceAll("_", " ")}`
+                      : ""}
+                    {job.cleanupPending ? " · finishing cleanup" : ""}
+                    {job.state === "running"
+                      ? ` · ${Math.floor(job.elapsedMs / 1000)}s elapsed`
+                      : ""}
+                  </span>
+                  {job.blockedReasons.includes("missing_pack") && (
+                    <p>Install the selected language pack in Language packs, then retry.</p>
+                  )}
+                  {job.blockedReasons.includes("missing_runtime") && (
+                    <p>
+                      This Job requires its original Alignment runtime. Use Align lyrics to request
+                      a result with the installed app.
+                    </p>
+                  )}
+                  {job.blockedReasons.includes("unsupported_language") && (
+                    <p>Alignment is available for English and Russian lyrics.</p>
+                  )}
+                  {job.blockedReasons.includes("runtime_failure") && (
+                    <p>
+                      Alignment stopped after a runtime or validation failure. Restart the app
+                      before explicitly retrying; repair the installation if this repeats.
+                    </p>
+                  )}
+                  {job.state === "running" || job.state === "queued" ? (
+                    <button
+                      type="button"
+                      disabled={pending}
+                      onClick={() =>
+                        void perform({ type: "cancel", projectId: project.id, jobId: job.id })
+                      }
+                    >
+                      Cancel alignment
+                    </button>
+                  ) : (
+                    job.state !== "succeeded" && (
+                      <button
+                        type="button"
+                        disabled={pending || job.cleanupPending || job.circuitOpen}
+                        onClick={() =>
+                          void perform({ type: "retry", projectId: project.id, jobId: job.id })
+                        }
+                      >
+                        Retry alignment
+                      </button>
+                    )
+                  )}
+                </li>
+              ))}
+            </ul>
+            {quick &&
+              results
+                .filter((item) => item.provenance && item.id !== active?.lyricsAlignmentId)
+                .map((result) => {
+                  const matched = result.occurrences.filter(
+                    (word) => word.timing.state === "matched",
+                  ).length;
+                  return (
+                    <button
+                      key={result.id}
+                      className="tap-action"
+                      type="button"
+                      disabled={!available || pending || !matched}
+                      onClick={() =>
+                        void perform({
+                          type: "select",
+                          projectId: project.id,
+                          expectedProjectRevisionId: snapshot.projectRevisionId,
+                          alignmentId: result.id,
+                        })
+                      }
+                    >
+                      {matched
+                        ? "Use word timing · " + matched + "/" + result.occurrences.length
+                        : "No words matched"}
+                    </button>
+                  );
+                })}
+            {(!quick || results.length > 1) && (
+              <label>
+                Timing result{" "}
+                <select
+                  value={active?.lyricsAlignmentId ?? ""}
+                  disabled={pending || editing}
+                  onChange={(event) =>
+                    void perform({
+                      type: "select",
+                      projectId: project.id,
+                      expectedProjectRevisionId: snapshot.projectRevisionId,
+                      alignmentId: event.target.value,
+                    })
+                  }
+                >
+                  <option value="" disabled>
+                    Choose a result
+                  </option>
+                  {results.map((result, index) => (
+                    <option key={result.id} value={result.id}>
+                      {result.provenance
+                        ? `Local alignment ${index + 1} · review needed`
+                        : `Supplied timing ${index + 1}`}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+          </AlignmentOptions>
         </>
       )}
       {message && <p role="alert">{message}</p>}
@@ -205,9 +287,15 @@ export function LyricsTiming({
 }
 
 function TimingCorrection({
+  onDirty,
   api,
+  cue,
+  studio = false,
   snapshot,
 }: {
+  onDirty?: ((dirty: boolean) => void) | undefined;
+  studio?: boolean;
+  cue?: { id: string } | undefined;
   api: OpenChordsDesktopApi;
   snapshot: ProjectSnapshotResponse;
 }) {
@@ -216,7 +304,35 @@ function TimingCorrection({
   const document = project.lyricsDocuments.find((item) => item.id === active.lyricsDocumentId)!;
   const alignment = materializeEffectiveTimeline(project).lyricsAlignment;
   const anchors = resolveLyricsAnchors(project);
+  const [dirty, setDirty] = useState(false);
+  useLayoutEffect(() => {
+    onDirty?.(dirty);
+    return () => onDirty?.(false);
+  }, [dirty, onDirty]);
   const [target, setTarget] = useState("");
+  const appliedCue = useRef<{ id: string } | undefined>(undefined);
+  useEffect(() => {
+    if (cue && cue !== appliedCue.current && !busy) {
+      appliedCue.current = cue;
+      choose("line:" + cue.id);
+    }
+  });
+  function choose(value: string) {
+    if (dirty) {
+      setMessage("Save or reset the current timing draft before changing the selection.");
+      return;
+    }
+    setTarget(value);
+    setBaseRevision(snapshot.projectRevisionId);
+    setFirst("");
+    setLast("");
+    setMessage("");
+    const timing = value.startsWith("word:")
+      ? alignment?.occurrences.find((item) => item.tokenId === value.slice(5))?.timing
+      : alignment?.lineOccurrences.find((item) => item.lineId === value.slice(5))?.timing;
+    setStart(timing?.state === "matched" ? String(timing.startSample / project.sampleRate) : "");
+    setEnd(timing?.state === "matched" ? String(timing.endSample / project.sampleRate) : "");
+  }
   const [start, setStart] = useState("");
   const [end, setEnd] = useState("");
   const [first, setFirst] = useState("");
@@ -251,6 +367,7 @@ function TimingCorrection({
       });
       if (response.type === "desktop.error") setMessage(response.message);
       else {
+        setDirty(false);
         setMessage(success);
         setBaseRevision(response.projectRevisionId);
       }
@@ -292,40 +409,34 @@ function TimingCorrection({
     alignment?.lineOccurrences.filter((item) => item.timing.state === "matched").length ?? 0;
   return (
     <section aria-label="Lyrics timing correction" className="chord-editor">
-      <p className="timing-coverage">
-        Word coverage: {wordCount}/{document.tokens.length}
-      </p>
-      <p className="timing-coverage">
-        Line coverage: {lineCount}/{document.lines.length}
-      </p>
-      <p>
-        Times are seconds from the start of this Project. Corrections and anchors use Undo edit /
-        Redo edit.
-      </p>
+      {studio ? (
+        <header className="cue-heading">
+          <h2>Lyrics timing</h2>
+          <span>
+            {lineCount}/{document.lines.length} lines · {wordCount}/{document.tokens.length} words
+          </span>
+        </header>
+      ) : (
+        <>
+          {" "}
+          <p className="timing-coverage" data-empty={wordCount === 0}>
+            Word coverage: {wordCount}/{document.tokens.length}
+          </p>
+          <p className="timing-coverage">
+            Line coverage: {lineCount}/{document.lines.length}
+          </p>
+          <p>
+            Times are seconds from the start of this Project. Corrections and anchors use Undo edit
+            / Redo edit.
+          </p>
+        </>
+      )}
       <label>
-        Timing occurrence{" "}
+        {studio ? "Line or word" : "Timing occurrence"}{" "}
         <select
           value={target}
           disabled={busy || !alignment}
-          onChange={(event) => {
-            setTarget(event.target.value);
-            setBaseRevision(snapshot.projectRevisionId);
-            setFirst("");
-            setLast("");
-            setMessage("");
-            const timing = event.target.value.startsWith("word:")
-              ? alignment?.occurrences.find((item) => item.tokenId === event.target.value.slice(5))
-                  ?.timing
-              : alignment?.lineOccurrences.find(
-                  (item) => item.lineId === event.target.value.slice(5),
-                )?.timing;
-            setStart(
-              timing?.state === "matched" ? String(timing.startSample / project.sampleRate) : "",
-            );
-            setEnd(
-              timing?.state === "matched" ? String(timing.endSample / project.sampleRate) : "",
-            );
-          }}
+          onChange={(event) => choose(event.target.value)}
         >
           <option value="">Choose a word or line</option>
           {document.tokens.map((token, index) => {
@@ -334,7 +445,11 @@ function TimingCorrection({
               <option key={token.id} value={`word:${token.id}`}>
                 Word {index + 1}: {token.text} ·{" "}
                 {timing?.state === "matched"
-                  ? timing.assertion.state
+                  ? timing.assertion.reasonCodes.includes("user_authored")
+                    ? "Manual timing"
+                    : timing.assertion.state === "low_confidence"
+                      ? "Low confidence · review"
+                      : "Timed"
                   : (timing?.reasonCode ?? "untimed")}
               </option>
             );
@@ -347,7 +462,11 @@ function TimingCorrection({
               <option key={line.id} value={`line:${line.id}`}>
                 Line {index + 1}: {document.text.slice(line.startOffset, line.endOffset)} ·{" "}
                 {timing?.state === "matched"
-                  ? timing.assertion.state
+                  ? timing.assertion.reasonCodes.includes("user_authored")
+                    ? "Manual timing"
+                    : timing.assertion.state === "low_confidence"
+                      ? "Low confidence · review"
+                      : "Timed"
                   : (timing?.reasonCode ?? "untimed")}
               </option>
             );
@@ -355,7 +474,7 @@ function TimingCorrection({
         </select>
       </label>
       <label>
-        Start seconds{" "}
+        {studio ? "Start (s)" : "Start seconds"}{" "}
         <input
           type="number"
           min="0"
@@ -363,12 +482,13 @@ function TimingCorrection({
           value={start}
           disabled={busy}
           onChange={(event) => {
+            setDirty(true);
             setStart(event.target.value);
           }}
         />
       </label>
       <label>
-        End seconds{" "}
+        {studio ? "End (s)" : "End seconds"}{" "}
         <input
           type="number"
           min="0"
@@ -376,122 +496,134 @@ function TimingCorrection({
           value={end}
           disabled={busy}
           onChange={(event) => {
+            setDirty(true);
             setEnd(event.target.value);
           }}
         />
       </label>
-      <button
-        type="button"
-        disabled={busy || stale || !target || !valid}
-        onClick={() => correct(false)}
-      >
-        Save timing
-      </button>
-      <button type="button" disabled={busy || stale || !target} onClick={() => correct(true)}>
-        Mark untimed
-      </button>
-      <fieldset disabled={busy}>
-        <legend>Anchor a lyric range for the next alignment</legend>
-        <p>Use the start and end above for this word range.</p>
-        <label>
-          First anchor word{" "}
-          <select
-            value={first}
-            onChange={(event) => {
-              setFirst(event.target.value);
-            }}
-          >
-            <option value="">Choose first word</option>
-            {document.tokens.map((token, index) => (
-              <option key={token.id} value={token.id}>
-                {index + 1}: {token.text}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label>
-          Last anchor word{" "}
-          <select
-            value={last}
-            onChange={(event) => {
-              setLast(event.target.value);
-            }}
-          >
-            <option value="">Choose last word</option>
-            {document.tokens.map((token, index) => (
-              <option key={token.id} value={token.id}>
-                {index + 1}: {token.text}
-              </option>
-            ))}
-          </select>
-        </label>
+      <div className="cue-actions">
+        {" "}
         <button
           type="button"
-          disabled={
-            stale ||
-            !valid ||
-            !first ||
-            !last ||
-            document.tokens.findIndex((item) => item.id === first) >
-              document.tokens.findIndex((item) => item.id === last)
-          }
-          onClick={() =>
-            void save(
-              {
-                type: "set_lyrics_anchor",
-                anchor: {
-                  id: `anchor_${crypto.randomUUID().replaceAll("-", "")}`,
-                  lyricsDocumentId: document.id,
-                  analysisRevisionId: active.analysisRevisionId,
-                  firstTokenId: first,
-                  lastTokenId: last,
-                  startSample,
-                  endSample,
-                },
-              },
-              "Lyrics anchor saved",
-            )
-          }
+          disabled={busy || stale || !target || !valid}
+          className={studio ? "primary-button" : undefined}
+          onClick={() => correct(false)}
         >
-          Save anchor
+          <Check size={16} aria-hidden="true" /> Save timing
         </button>
-        <ul>
-          {anchors.map((anchor, index) => (
-            <li key={anchor.id}>
-              Anchor {index + 1}: {anchor.startSample / project.sampleRate}–
-              {anchor.endSample / project.sampleRate}s{" "}
-              <button
-                type="button"
-                disabled={stale}
-                onClick={() =>
-                  void save(
-                    { type: "remove_lyrics_anchor", anchorId: anchor.id },
-                    "Lyrics anchor removed",
-                  )
-                }
-              >
-                Remove anchor {index + 1}
-              </button>
-            </li>
-          ))}
-        </ul>
-      </fieldset>
+        <button type="button" disabled={busy || stale || !target} onClick={() => correct(true)}>
+          <TimerOff size={16} aria-hidden="true" /> Mark untimed
+        </button>
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => {
+            setDirty(false);
+            setTarget("");
+            setFirst("");
+            setLast("");
+            setStart("");
+            setEnd("");
+            setMessage("");
+            setBaseRevision(snapshot.projectRevisionId);
+          }}
+        >
+          <RotateCcw size={16} aria-hidden="true" />
+          {studio ? "Reset" : "Reset timing draft"}
+        </button>
+      </div>{" "}
+      <details open={!studio}>
+        <summary>Advanced alignment</summary>
+        <fieldset disabled={busy}>
+          <legend>Anchor a lyric range for the next alignment</legend>
+          <p>Use the start and end above for this word range.</p>
+          <label>
+            First anchor word{" "}
+            <select
+              value={first}
+              onChange={(event) => {
+                setDirty(true);
+                setFirst(event.target.value);
+              }}
+            >
+              <option value="">Choose first word</option>
+              {document.tokens.map((token, index) => (
+                <option key={token.id} value={token.id}>
+                  {index + 1}: {token.text}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Last anchor word{" "}
+            <select
+              value={last}
+              onChange={(event) => {
+                setDirty(true);
+                setLast(event.target.value);
+              }}
+            >
+              <option value="">Choose last word</option>
+              {document.tokens.map((token, index) => (
+                <option key={token.id} value={token.id}>
+                  {index + 1}: {token.text}
+                </option>
+              ))}
+            </select>
+          </label>
+          <button
+            type="button"
+            disabled={
+              stale ||
+              !valid ||
+              !first ||
+              !last ||
+              document.tokens.findIndex((item) => item.id === first) >
+                document.tokens.findIndex((item) => item.id === last)
+            }
+            onClick={() =>
+              void save(
+                {
+                  type: "set_lyrics_anchor",
+                  anchor: {
+                    id: `anchor_${crypto.randomUUID().replaceAll("-", "")}`,
+                    lyricsDocumentId: document.id,
+                    analysisRevisionId: active.analysisRevisionId,
+                    firstTokenId: first,
+                    lastTokenId: last,
+                    startSample,
+                    endSample,
+                  },
+                },
+                "Lyrics anchor saved",
+              )
+            }
+          >
+            Save anchor
+          </button>
+          <ul>
+            {anchors.map((anchor, index) => (
+              <li key={anchor.id}>
+                Anchor {index + 1}: {anchor.startSample / project.sampleRate}–
+                {anchor.endSample / project.sampleRate}s{" "}
+                <button
+                  type="button"
+                  disabled={stale}
+                  onClick={() =>
+                    void save(
+                      { type: "remove_lyrics_anchor", anchorId: anchor.id },
+                      "Lyrics anchor removed",
+                    )
+                  }
+                >
+                  Remove anchor {index + 1}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </fieldset>
+      </details>
       {stale && <p>The Project changed. Reset this draft before saving another correction.</p>}
-      <button
-        type="button"
-        disabled={busy}
-        onClick={() => {
-          setTarget("");
-          setFirst("");
-          setLast("");
-          setStart("");
-          setEnd("");
-          setMessage("");
-          setBaseRevision(snapshot.projectRevisionId);
-        }}
-      >
-        Reset timing draft
-      </button>
       <output>{message}</output>
     </section>
   );

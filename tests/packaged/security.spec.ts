@@ -77,7 +77,7 @@ import {
   workspacePlaybackAlertCategory,
 } from "../support/installed-workspace-playback-diagnostics.ts";
 import { PDF_GOLDEN_SHA256, PDF_GOLDEN_LOSSES } from "../support/pdf-golden.ts";
-import { readStagedReleaseManifest } from "./release-manifest-file.ts";
+import { packageVersion, readStagedReleaseManifest } from "./release-manifest-file.ts";
 
 test.skip(
   process.platform !== "darwin" && process.platform !== "win32",
@@ -106,7 +106,7 @@ const archivePath = join(
   "zip",
   process.platform,
   process.arch,
-  `${PRODUCT_NAME}-${process.platform}-${process.arch}-0.0.0.zip`,
+  `${PRODUCT_NAME}-${process.platform}-${process.arch}-${packageVersion()}.zip`,
 );
 const packageRoot = realpathSync(mkdtempSync(join(tmpdir(), "open-chords-installed-")));
 const externalOutputDirectories: string[] = [];
@@ -158,7 +158,7 @@ test.afterAll(() => {
   }
 });
 
-test("packaged shell flips every security fuse explicitly", async () => {
+test("packaged shell sets the security fuses", { tag: "@smoke" }, async () => {
   const files = listPackage(join(resourcesPath, "app.asar"), { isPack: false }).map((file) =>
     file.replaceAll("\\", "/"),
   );
@@ -288,7 +288,7 @@ test("installed editor and practice save through named IPC with a durable reopen
   });
 });
 
-test("installed shell exposes only named capabilities and manifest assets", async () => {
+test("shell exposes only named capabilities and manifest assets", { tag: "@smoke" }, async () => {
   if (process.platform === "win32") test.setTimeout(180_000);
   const playbackState = join(packageRoot, "offline-playback-user-data");
   cpSync(userDataDirectory, playbackState, { recursive: true });
@@ -358,6 +358,10 @@ test("installed shell exposes only named capabilities and manifest assets", asyn
         cause: error,
       });
     }
+    expect(applicationOutput).toContain("Desktop startup stage: window_created");
+    expect(applicationOutput).not.toMatch(
+      /Alignment runtime inspection started|Desktop startup stage: alignment_runtime/,
+    );
     if (renderer.offlinePlayback.workspaceProbe !== null)
       console.log(workspacePlaybackDiagnostic(renderer.offlinePlayback.workspaceProbe));
     expect(renderer).toMatchObject({
@@ -2075,6 +2079,7 @@ for (const firstOutcome of ["cancel", "refusal"] as const) {
       const visible = element => element?.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) === true;
       let choose;
       while (Date.now() < deadline) {
+        document.querySelector(".add-song")?.click();
         choose = [...document.querySelectorAll('.empty-workspace button')].find(button => button.textContent.trim() === "Choose local recording" && !button.disabled && visible(button));
         if (choose) break;
         await new Promise(resolve => setTimeout(resolve, 25));
@@ -3148,6 +3153,7 @@ async function evaluatePackagedEditor(webSocketUrl: string): Promise<unknown> {
       throw new Error("Packaged editor stage timed out: " + stage);
     };
     const button = (label, parent = document) => [...parent.querySelectorAll("button")].find(element => element.textContent.trim() === label && !element.disabled);
+    (await waitFor(() => document.querySelector('.song-entry[data-project-id="project_golden"]'), "library")).click();
     await waitFor(() => window.openChords && button("Edit chords"), "ready");
     const pickup = await waitFor(() => document.querySelector('[data-region-id="bar_pickup"]'), "timeline");
     const originalLabel = pickup.getAttribute("aria-label");
@@ -3630,6 +3636,7 @@ async function evaluatePackagedMedia(
         }
         throw new Error(message);
       };
+      (await waitFor(()=>document.querySelector(".song-entry"),"library did not load")).click();
       const playButton = await waitFor(
         () => {
           const candidate = document.querySelector('button[aria-label="Play"]');

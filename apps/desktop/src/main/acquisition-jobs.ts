@@ -8,6 +8,7 @@ import { z } from "zod";
 
 import { createAcquiredSnapshot, AcquisitionPublicationUncertain } from "./acquired-snapshots.ts";
 import { type AcquisitionNetwork } from "./acquisition-broker.ts";
+import { acquisitionProofFailureChain } from "./acquisition-proof-diagnostics.ts";
 import {
   openContainedAcquisitionAttempt,
   verifyAcquisitionRuntime,
@@ -33,6 +34,7 @@ const Reason = z.enum([
   "cancelled",
   "interrupted",
   "bot_check",
+  "consent_required",
   "unsupported_delivery",
   "provider_unavailable",
   "endpoint_denied",
@@ -102,10 +104,30 @@ export type AcquisitionJobsOptions = {
   runtime?: AcquisitionRuntimeOptions;
   validation?: AcquisitionRuntimeOptions;
   policyHash?: string;
+  trace?: (stage: string) => void;
   networkTransport?: AcquisitionNetwork;
   now?: () => Date;
 };
 const Catalog = z.strictObject({ version: z.literal(1), jobs: z.array(JobSchema).max(1000) });
+// Only the Source Snapshot catalog is permanent. Keep enough history for the
+// diagnostics panel and reserve space for a running Job and its terminal fields.
+function compactHistory(jobs: AcquisitionJob[]) {
+  const essential = jobs.filter((job) => job.state !== "succeeded");
+  let remainingBytes =
+    1024 * 1024 - 4096 - Buffer.byteLength(canonicalSerialize({ version: 1, jobs: essential }));
+  let remainingSlots = Math.min(100, 999 - essential.length);
+  const recent = new Set<AcquisitionJob>();
+  for (let i = jobs.length - 1; i >= 0 && remainingSlots > 0; i--) {
+    const job = jobs[i]!;
+    if (job.state !== "succeeded") continue;
+    remainingBytes -= Buffer.byteLength(canonicalSerialize(job)) + 1;
+    if (remainingBytes < 0) break;
+    recent.add(job);
+    remainingSlots--;
+  }
+  return jobs.filter((job) => job.state !== "succeeded" || recent.has(job));
+}
+
 const Journal = z.strictObject({ decoderId: z.string().uuid() });
 
 export class AcquisitionJobsOpenError extends Error {
@@ -217,7 +239,7 @@ export class AcquisitionJobs {
     );
   }
   async #expire() {
-    const retained = this.#retained();
+    const retained = compactHistory(this.#retained());
     if (retained.length === this.#jobs.length) return;
     await this.#persist(retained);
     this.#jobs = retained;
@@ -281,9 +303,13 @@ export class AcquisitionJobs {
           ),
         });
       });
+    this.#jobs = compactHistory(this.#jobs);
     await this.#persist(this.#jobs);
   }
-  async start(raw: { url: string }): Promise<AcquisitionJob> {
+  async start(
+    raw: { url: string },
+    readRecording?: (path: string) => Promise<void>,
+  ): Promise<AcquisitionJob> {
     let videoId: string;
     try {
       const input = z.strictObject({ url: z.string().max(4096) }).parse(raw);
@@ -316,6 +342,7 @@ export class AcquisitionJobs {
         }
       }
       if (network.offline) reason = "offline";
+      if (reason) this.#options.trace?.(`acquisition_blocked=${reason}`);
       const now = this.#now().toISOString();
       const attempt =
         reason === undefined && runtime && validation && policyHash
@@ -345,7 +372,7 @@ export class AcquisitionJobs {
       await this.#persist([...this.#jobs, job]);
       this.#jobs.push(job);
       if (attempt) {
-        const done = this.#run(job, attempt, abort.signal).finally(() =>
+        const done = this.#run(job, attempt, abort.signal, readRecording).finally(() =>
           this.#active.delete(job.id),
         );
         this.#active.set(job.id, { abort, done });
@@ -400,6 +427,7 @@ export class AcquisitionJobs {
     job: AcquisitionJob,
     attempt: z.infer<typeof Attempt>,
     signal: AbortSignal,
+    readRecording?: (path: string) => Promise<void>,
   ): Promise<AcquisitionJob> {
     const { runtime, validation, library, policyHash } = this.#options;
     if (!runtime || !validation || !library || !policyHash)
@@ -434,11 +462,13 @@ export class AcquisitionJobs {
         try {
           await writePrivateRecord(journal, canonicalSerialize({ decoderId }));
           signal.throwIfAborted();
+          this.#options.trace?.("preparing_extractor");
           extractor = await openContainedAcquisitionAttempt(runtime, workspaceId);
           const acquired = await extractor.run({
             videoId: job.videoId,
             signal,
             ...(this.#options.networkTransport ? { network: this.#options.networkTransport } : {}),
+            ...(this.#options.trace ? { trace: this.#options.trace } : {}),
             onCounters: (value) => {
               counters = {
                 requests: value.requests,
@@ -451,6 +481,7 @@ export class AcquisitionJobs {
           if (acquired.proof || !acquired.format) throw new Error("invalid_acquisition_artifact");
           await this.#stage(job.id, "validating");
           signal.throwIfAborted();
+          this.#options.trace?.("validating_audio");
           decoder = await openAcquisitionValidation(validation, decoderId);
           const canonical = await decoder.validate({
             path: join(extractor.workspace, acquired.artifact.path),
@@ -508,6 +539,9 @@ export class AcquisitionJobs {
             },
           });
           await this.#stage(job.id, "publishing");
+          signal.throwIfAborted();
+          await readRecording?.(canonical.path);
+          signal.throwIfAborted();
           const source = await library.publishYouTubeSnapshot({
             snapshot,
             mediaPath: canonical.acquiredPath,
@@ -519,6 +553,7 @@ export class AcquisitionJobs {
           });
           completed = { snapshotId: snapshot.id, sourceId: source.id };
         } catch (error) {
+          this.#options.trace?.(`acquisition_error=${acquisitionProofFailureChain(error)}`);
           if (error instanceof Error && "code" in error && error.code === "cleanup_failure") {
             domainUnsafe = true;
             this.#poisoned = true;
@@ -553,6 +588,9 @@ export class AcquisitionJobs {
     } catch {
       failure = "cleanup_failure";
     }
+    this.#options.trace?.(
+      `acquisition=${failure ?? "succeeded"} requests=${counters.requests} bytes=${counters.responseBytes} elapsed_ms=${Math.round(performance.now() - started)}`,
+    );
     const state = completed ? "succeeded" : failure === "cancelled" ? "cancelled" : "failed";
     return this.#serialize(async () => {
       const current = this.#jobs.find((item) => item.id === job.id)!;
@@ -573,7 +611,7 @@ export class AcquisitionJobs {
           },
         ],
       });
-      const jobs = this.#jobs.map((item) => (item.id === job.id ? terminal : item));
+      const jobs = compactHistory(this.#jobs.map((item) => (item.id === job.id ? terminal : item)));
       await this.#persist(jobs);
       this.#jobs = jobs;
       return structuredClone(terminal);

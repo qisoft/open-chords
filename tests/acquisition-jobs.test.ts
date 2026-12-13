@@ -128,3 +128,39 @@ it("rejects contradictory persisted Job lifecycle fields", async () => {
     await rm(stateRoot, { recursive: true, force: true });
   }
 });
+
+it("compacts repeated successful restores before the catalog limit without dropping recent failures", async () => {
+  const stateRoot = await mkdtemp(join(tmpdir(), "oc-history-"));
+  try {
+    const network = await openNetworkMode(stateRoot);
+    const initial = await openAcquisitionJobs({ stateRoot, network });
+    const blocked = await initial.start({ url: "https://youtu.be/aqz-KE-bpKQ" });
+    await initial.close();
+    const successes = Array.from({ length: 999 }, () => ({
+      id: randomUUID(),
+      videoId: blocked.videoId,
+      createdAt: blocked.createdAt,
+      updatedAt: blocked.updatedAt,
+      sourceId: "source_youtube_fixture",
+      snapshotId: "snapshot_" + "a".repeat(64),
+      state: "succeeded",
+      attempts: [],
+    }));
+    await writeFile(
+      join(stateRoot, "acquisition-jobs", "state.json"),
+      JSON.stringify({ version: 1, jobs: [blocked, ...successes] }),
+    );
+    const jobs = await openAcquisitionJobs({ stateRoot, network });
+    try {
+      expect(jobs.list()).toEqual([blocked, ...successes.slice(-100)]);
+      await expect(jobs.start({ url: "https://youtu.be/aqz-KE-bpKQ" })).resolves.toMatchObject({
+        state: "blocked",
+        reason: "runtime_unavailable",
+      });
+    } finally {
+      await jobs.close();
+    }
+  } finally {
+    await rm(stateRoot, { recursive: true, force: true });
+  }
+});

@@ -23,8 +23,8 @@ const Manifest = z.strictObject({
   version: z.literal(1),
   platform: z.enum(["darwin-arm64", "win32-x64"]),
   components: z.object({
-    ytDlp: z.object({ version: z.literal("2026.7.4"), sha256: Hash }),
-    ejs: z.object({ version: z.literal("0.8.0"), sha256: Hash }),
+    ytDlp: z.object({ version: z.literal("2026.12.06"), sha256: Hash }),
+    ejs: z.object({ version: z.literal("0.9.0"), sha256: Hash }),
     deno: z.object({ version: z.literal("2.8.3") }),
   }),
   files: z
@@ -154,6 +154,7 @@ export async function openContainedAcquisitionAttempt(
         signal?: AbortSignal;
         proof?: boolean;
         network?: AcquisitionNetwork;
+        trace?: (stage: string) => void;
         onCounters?: (counters: {
           requests: number;
           responseBytes: number;
@@ -163,6 +164,7 @@ export async function openContainedAcquisitionAttempt(
       }) {
         const broker = new AcquisitionBroker({
           videoId: input.videoId,
+          ...(input.trace ? { trace: input.trace } : {}),
           ...(input.network ? { network: input.network } : {}),
         });
         const native = createExecutableNativeContainmentBroker({
@@ -179,6 +181,7 @@ export async function openContainedAcquisitionAttempt(
           const result = await runAcquisitionSession({
             videoId: input.videoId,
             broker,
+            ...(input.trace ? { trace: input.trace } : {}),
             proof: input.proof ?? false,
             ...(input.signal ? { signal: input.signal } : {}),
             launch: (signal) =>

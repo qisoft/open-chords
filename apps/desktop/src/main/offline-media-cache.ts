@@ -12,7 +12,7 @@ import { z } from "zod";
 import { readBoundedFile } from "./bounded-file.ts";
 import { syncDirectory } from "./filesystem-durability.ts";
 
-const MAX_ENTRY_BYTES = 128 * 1024 * 1024;
+export const MAX_ENTRY_BYTES = 128 * 1024 * 1024;
 const MAX_ENTRIES = 10_000;
 const Sha256Schema = z.string().regex(/^sha256:[a-f0-9]{64}$/);
 const EntryIdSchema = z.string().regex(/^cache_[a-f0-9]{32}$/);
@@ -35,10 +35,13 @@ const EntryRecordSchema = z.strictObject({
   encoding: z.literal("pcm_s16le"),
   format: z.literal("open-chords/offline-media-cache-entry"),
   id: EntryIdSchema,
-  origin: z.strictObject({
-    archiveManifestHash: Sha256Schema,
-    kind: z.literal("portable_project_archive"),
-  }),
+  origin: z.discriminatedUnion("kind", [
+    z.strictObject({
+      archiveManifestHash: Sha256Schema,
+      kind: z.literal("portable_project_archive"),
+    }),
+    z.strictObject({ kind: z.literal("youtube_acquisition") }),
+  ]),
   range: OfflineMediaRangeSchema,
   schemaVersion: z.literal("1.0"),
   sha256: Sha256Schema,
@@ -115,14 +118,21 @@ export class OfflineMediaCache {
     return this.#options.capacityBytes;
   }
 
+  get reserveBytes() {
+    return this.#options.reserveBytes;
+  }
+
   // A cache entry never replaces an equal or stronger attestation. Only bytes proven
   // against a retained Snapshot fingerprint may replace an archive-attested entry.
-  store(input: {
-    archiveManifestHash: string;
-    bytes: Buffer;
-    range: OfflineMediaRange;
-    verification: OfflineMediaVerification;
-  }): Promise<{ entry: OfflineMediaCacheEntry; state: "cached" | "already_cached" }> {
+  store(
+    input: {
+      bytes: Buffer;
+      range: OfflineMediaRange;
+    } & (
+      | { archiveManifestHash: string; verification: OfflineMediaVerification }
+      | { origin: "youtube_acquisition"; verification: "snapshot_fingerprint" }
+    ),
+  ): Promise<{ entry: OfflineMediaCacheEntry; state: "cached" | "already_cached" }> {
     return this.#serialize(async () => {
       const range = OfflineMediaRangeSchema.parse(input.range);
       const sampleCount = range.endSourceSample - range.startSourceSample;
@@ -161,10 +171,13 @@ export class OfflineMediaCache {
         encoding: "pcm_s16le",
         format: "open-chords/offline-media-cache-entry",
         id,
-        origin: {
-          archiveManifestHash: input.archiveManifestHash,
-          kind: "portable_project_archive",
-        },
+        origin:
+          "origin" in input
+            ? { kind: input.origin }
+            : {
+                archiveManifestHash: input.archiveManifestHash,
+                kind: "portable_project_archive",
+              },
         range,
         schemaVersion: "1.0",
         sha256,
@@ -183,17 +196,36 @@ export class OfflineMediaCache {
   async list(): Promise<OfflineMediaCacheEntry[]> {
     const names = await readdir(this.#root);
     if (names.length > MAX_ENTRIES * 3) throw new Error("Offline Media Cache is too large to list");
-    const entries = await Promise.all(
-      names
-        .filter((name) => /^cache_[a-f0-9]{32}\.json$/.test(name))
-        .map((name) => this.#verified(name.slice(0, -".json".length))),
-    );
-    return entries.filter((entry): entry is OfflineMediaCacheEntry => entry !== null);
+    const entries: OfflineMediaCacheEntry[] = [];
+    // Verification reads a complete entry. Keep memory bounded even at full quota.
+    for (const name of names.sort()) {
+      if (!/^cache_[a-f0-9]{32}\.json$/.test(name)) continue;
+      const entry = await this.#verified(name.slice(0, -".json".length));
+      if (entry) entries.push(entry);
+    }
+    return entries;
   }
 
   async read(id: string): Promise<Buffer | null> {
     const entry = await this.#record(EntryIdSchema.parse(id));
-    if (entry === null) return null;
+    return entry === null ? null : this.#readBytes(entry);
+  }
+
+  async readRange(range: OfflineMediaRange) {
+    const entry = await this.#record(offlineMediaEntryId(range));
+    if (
+      !entry ||
+      canonicalSerialize(entry.range) !== canonicalSerialize(range) ||
+      entry.byteSize !== (range.endSourceSample - range.startSourceSample) * 2 ||
+      (entry.verification === "snapshot_fingerprint" &&
+        (range.startSourceSample !== 0 || entry.sha256 !== range.canonicalAudioFingerprint))
+    )
+      return null;
+    const bytes = await this.#readBytes(entry);
+    return bytes ? { bytes, sha256: entry.sha256 } : null;
+  }
+
+  async #readBytes(entry: OfflineMediaCacheEntry) {
     try {
       const bytes = await readBoundedFile(join(this.#root, `${entry.id}.pcm`), entry.byteSize);
       return bytes.length === entry.byteSize && digest(bytes) === entry.sha256 ? bytes : null;
@@ -213,7 +245,7 @@ export class OfflineMediaCache {
 
   async #verified(id: string): Promise<OfflineMediaCacheEntry | null> {
     const entry = await this.#record(id);
-    return entry !== null && (await this.read(id)) !== null ? entry : null;
+    return entry !== null && (await this.#readBytes(entry)) !== null ? entry : null;
   }
 
   async #record(id: string): Promise<OfflineMediaCacheEntry | null> {

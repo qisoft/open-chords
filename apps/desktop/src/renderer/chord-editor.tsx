@@ -9,16 +9,23 @@ import {
   reviewEditMapping,
   type EditHistoryAction,
 } from "@open-chords/domain";
+import { Check, PencilLine, Redo2, RotateCcw, Undo2 } from "lucide-react";
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useStore } from "zustand";
 
 import { createEditorDraft, type DraftEvent } from "./editor-draft.ts";
+import type { PlaybackClock } from "./playback-clock.ts";
+import { timeLabel } from "./song-player.tsx";
 import { chordLabel } from "./workspace-timeline.ts";
 
 export function ChordEditor({
+  onDraftChange,
+  clock,
   api,
   snapshot,
 }: {
+  onDraftChange?: (value: boolean) => void;
+  clock?: PlaybackClock | null | undefined;
   api: OpenChordsDesktopApi;
   snapshot: ProjectSnapshotResponse;
 }) {
@@ -30,6 +37,10 @@ export function ChordEditor({
     [snapshot.project],
   );
   const [draft, setDraft] = useState<ReturnType<typeof createEditorDraft> | null>(null);
+  useLayoutEffect(() => {
+    onDraftChange?.(draft !== null);
+    return () => onDraftChange?.(false);
+  }, [draft, onDraftChange]);
   const [reviewing, setReviewing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -68,7 +79,14 @@ export function ChordEditor({
   };
   return (
     <section className="editor-section" aria-label="Editing">
-      <div className="editor-actions">
+      <div
+        className="editor-actions"
+        data-history={
+          current !== undefined ||
+          branches.length > 0 ||
+          snapshot.project.editLayers.some((entry) => entry.transactions.length > 0)
+        }
+      >
         <button
           ref={opener}
           className="secondary-button"
@@ -87,6 +105,7 @@ export function ChordEditor({
               : close()
           }
         >
+          <PencilLine size={16} aria-hidden="true" />
           Edit chords
         </button>
         <button
@@ -95,56 +114,64 @@ export function ChordEditor({
           disabled={draft !== null || reviewing || busy || current === undefined}
           onClick={() => void changeHistory({ type: "undo" })}
         >
+          <Undo2 size={16} aria-hidden="true" />
           Undo edit
         </button>
-        <label>
-          Redo branch{" "}
-          <select
-            aria-label="Redo branch"
-            disabled={draft !== null || reviewing || busy || branches.length === 0}
-            value={branches.some(({ id }) => id === redoId) ? redoId : ""}
-            onChange={(event) => setRedoId(event.target.value)}
-          >
-            <option value="">Choose a saved branch</option>
-            {branches.map((branch, index) => (
-              <option key={branch.id} value={branch.id}>
-                Branch {index + 1}
-              </option>
-            ))}
-          </select>
-        </label>
-        <button
-          type="button"
-          className="quiet-button"
-          disabled={
-            draft !== null || reviewing || busy || !branches.some(({ id }) => id === redoId)
-          }
-          onClick={() => void changeHistory({ type: "redo", transactionId: redoId })}
-        >
-          Redo edit
-        </button>
-        <button
-          type="button"
-          className="quiet-button"
-          disabled={draft !== null || reviewing || busy || current === undefined}
-          onClick={() => void changeHistory({ type: "reset" })}
-        >
-          Reset saved edits
-        </button>
-        <button
-          ref={reviewOpener}
-          type="button"
-          className="quiet-button"
-          disabled={
-            draft !== null ||
-            busy ||
-            snapshot.project.analysisRevisions.length < 2 ||
-            !snapshot.project.editLayers.some(({ transactions }) => transactions.length > 0)
-          }
-          onClick={() => setReviewing(true)}
-        >
-          Review edits on another analysis
-        </button>
+        <details open={clock === undefined} className="history-menu">
+          <summary>Edit history</summary>
+          <div>
+            <label>
+              Redo branch{" "}
+              <select
+                aria-label="Redo branch"
+                disabled={draft !== null || reviewing || busy || branches.length === 0}
+                value={branches.some(({ id }) => id === redoId) ? redoId : ""}
+                onChange={(event) => setRedoId(event.target.value)}
+              >
+                <option value="">Choose a saved branch</option>
+                {branches.map((branch, index) => (
+                  <option key={branch.id} value={branch.id}>
+                    Branch {index + 1}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <button
+              type="button"
+              className="quiet-button"
+              disabled={
+                draft !== null || reviewing || busy || !branches.some(({ id }) => id === redoId)
+              }
+              onClick={() => void changeHistory({ type: "redo", transactionId: redoId })}
+            >
+              <Redo2 size={16} aria-hidden="true" />
+              Redo edit
+            </button>
+            <button
+              type="button"
+              className="quiet-button"
+              disabled={draft !== null || reviewing || busy || current === undefined}
+              onClick={() => void changeHistory({ type: "reset" })}
+            >
+              <RotateCcw size={16} aria-hidden="true" />
+              Reset saved edits
+            </button>
+            <button
+              ref={reviewOpener}
+              type="button"
+              className="quiet-button"
+              disabled={
+                draft !== null ||
+                busy ||
+                snapshot.project.analysisRevisions.length < 2 ||
+                !snapshot.project.editLayers.some(({ transactions }) => transactions.length > 0)
+              }
+              onClick={() => setReviewing(true)}
+            >
+              Review edits on another analysis
+            </button>
+          </div>
+        </details>
       </div>
       {reviewing && (
         <MappingReview
@@ -159,6 +186,7 @@ export function ChordEditor({
       {error !== null && <p role="alert">{error}</p>}
       {draft !== null && (
         <DraftSession
+          clock={clock}
           api={api}
           draft={draft}
           snapshot={snapshot}
@@ -342,6 +370,7 @@ function MappingReview({
           disabled={busy || stale || review.conflicts.length > 0}
           onClick={() => void apply()}
         >
+          <Check size={16} aria-hidden="true" />
           Apply reviewed edits
         </button>
         <button type="button" className="secondary-button" disabled={busy} onClick={onClose}>
@@ -353,12 +382,14 @@ function MappingReview({
 }
 
 function DraftSession({
+  clock,
   api,
   draft,
   snapshot,
   targets,
   onClose,
 }: {
+  clock?: PlaybackClock | null | undefined;
   api: OpenChordsDesktopApi;
   draft: ReturnType<typeof createEditorDraft>;
   snapshot: ProjectSnapshotResponse;
@@ -366,6 +397,25 @@ function DraftSession({
   onClose: () => void;
 }) {
   const state = useStore(draft.store);
+  const [selected, select] = useState(() => {
+    const at = clock?.getSnapshot().positionSamples ?? 0;
+    return (
+      state.events.find((event) => event.startSample <= at && event.endSample > at) ??
+      state.events[0]
+    )?.id;
+  });
+  const [arrange, setArrange] = useState(false);
+  const compact = clock !== undefined || state.events.length >= 32;
+  const focusedMode = compact && !arrange;
+  const moveTargets = useMemo(
+    () =>
+      state.events.map(({ id, value }, index) => ({
+        id,
+        label: `${index + 1}. ${chordLabel(value)}`,
+      })),
+    [state.events],
+  );
+  const reviewedIds = useMemo(() => new Set(state.reviewedIds), [state.reviewedIds]);
   const validationId = useId();
   const minimumDuration = Math.min(
     ...state.events.map((entry) => Math.max(1, entry.endSample - entry.startSample)),
@@ -376,6 +426,12 @@ function DraftSession({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const region = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    if (focusedMode || arrange)
+      region.current
+        ?.querySelector(".event-strip [aria-pressed=true],.editor-event[aria-current=true]")
+        ?.scrollIntoView({ block: "nearest", inline: "center" });
+  }, [selected, focusedMode, arrange]);
   const buttons = useRef(new Map<string, HTMLButtonElement>());
   useLayoutEffect(() => {
     // A late revision warning can push the focused footer below the viewport.
@@ -427,7 +483,20 @@ function DraftSession({
   return (
     <section ref={region} tabIndex={-1} aria-label="Chord Editor" className="chord-editor">
       <h3>Chord Editor</h3>
-      <p>Changes stay in this draft until Save. Durations must fill the saved span.</p>
+      {compact && (
+        <button
+          className="arrange"
+          disabled={busy || picker !== null}
+          onClick={() => setArrange(!arrange)}
+        >
+          {arrange ? "Edit one chord" : "Arrange chords"}
+        </button>
+      )}
+      <p>
+        {arrange
+          ? "Drag the handles to reorder chords. Select a chord to edit its details."
+          : "Save to apply your changes. The total duration must stay the same."}
+      </p>
       {state.stale && (
         <p role="alert">
           The Project or revision changed. Cancel this draft and reopen the editor from the current
@@ -449,24 +518,57 @@ function DraftSession({
         }
       >
         <legend className="sr-only">Draft events</legend>
-        <ul className="editor-rail" aria-label="Draft chord events">
-          {state.events.map((event) => (
-            <EditorEvent
-              key={event.id}
-              event={event}
-              events={state.events}
-              minimumDuration={minimumDuration}
-              durationErrorId={state.errors.length > 0 ? validationId : undefined}
-              draft={draft}
-              disabled={busy || state.stale}
-              reviewed={state.reviewedIds.includes(event.id)}
-              onChoose={() => setPicker(event.id)}
-              buttonRef={(element) => {
-                if (element === null) buttons.current.delete(event.id);
-                else buttons.current.set(event.id, element);
-              }}
-            />
-          ))}
+        {focusedMode && (
+          <div className="event-strip">
+            {state.events.map((event) => (
+              <button
+                type="button"
+                key={event.id}
+                aria-pressed={selected === event.id}
+                disabled={picker !== null}
+                onClick={() => {
+                  select(event.id);
+                  clock?.seek(event.startSample);
+                }}
+              >
+                {chordLabel(event.value)}
+                <small>{timeLabel(event.startSample, snapshot.project.sampleRate)}</small>
+              </button>
+            ))}
+          </div>
+        )}
+        <ul
+          className={focusedMode ? "event-detail" : "editor-rail"}
+          aria-label="Draft chord events"
+        >
+          {state.events
+            .filter((event) => !focusedMode || event.id === selected)
+            .map((event) => (
+              <EditorEvent
+                key={event.id}
+                event={event}
+                moveTargets={moveTargets}
+                arrange={arrange}
+                active={event.id === selected}
+                start={timeLabel(event.startSample, snapshot.project.sampleRate)}
+                minimumDuration={minimumDuration}
+                durationErrorId={state.errors.length > 0 ? validationId : undefined}
+                draft={draft}
+                disabled={busy || state.stale}
+                reviewed={reviewedIds.has(event.id)}
+                onChoose={() => {
+                  if (arrange) {
+                    select(event.id);
+                    setArrange(false);
+                    clock?.seek(event.startSample);
+                  } else setPicker(event.id);
+                }}
+                buttonRef={(element) => {
+                  if (element === null) buttons.current.delete(event.id);
+                  else buttons.current.set(event.id, element);
+                }}
+              />
+            ))}
         </ul>
         {picker !== null && (
           <ChordPicker
@@ -489,6 +591,7 @@ function DraftSession({
           }
           onClick={() => void save()}
         >
+          <Check size={16} aria-hidden="true" />
           Save
         </button>
         <button className="secondary-button" type="button" disabled={busy} onClick={onClose}>
@@ -504,6 +607,7 @@ function DraftSession({
             setError(null);
           }}
         >
+          <RotateCcw size={16} aria-hidden="true" />
           Reset draft
         </button>
       </div>
@@ -512,8 +616,11 @@ function DraftSession({
 }
 
 function EditorEvent({
+  arrange,
+  active,
+  start,
   event,
-  events,
+  moveTargets,
   minimumDuration,
   durationErrorId,
   reviewed,
@@ -522,8 +629,11 @@ function EditorEvent({
   onChoose,
   buttonRef,
 }: {
+  arrange: boolean;
+  active: boolean;
+  start: string;
   event: DraftEvent;
-  events: DraftEvent[];
+  moveTargets: { id: string; label: string }[];
   minimumDuration: number;
   durationErrorId: string | undefined;
   reviewed: boolean;
@@ -535,6 +645,7 @@ function EditorEvent({
   const element = useRef<HTMLLIElement>(null);
   const handle = useRef<HTMLButtonElement>(null);
   const [target, setTarget] = useState("");
+  const durations = arrange ? [] : draft.durationOptions(event.id);
   const [indicator, setIndicator] = useState<"before" | "after" | null>(null);
   const [announcement, setAnnouncement] = useState("");
   useEffect(() => {
@@ -586,7 +697,8 @@ function EditorEvent({
   return (
     <li
       ref={element}
-      className="editor-event"
+      className={arrange ? "editor-event arrange-event" : "editor-event"}
+      aria-current={arrange && active ? true : undefined}
       style={{
         flexBasis: `${(Math.max(1, event.endSample - event.startSample) / minimumDuration) * 224}px`,
       }}
@@ -601,75 +713,85 @@ function EditorEvent({
       >
         ⋮⋮
       </button>
-      <strong title={chordLabel(event.value)}>{chordLabel(event.value)}</strong>
-      <button type="button" className="secondary-button" ref={buttonRef} onClick={onChoose}>
-        Choose chord
-      </button>
-      <div className="editor-review-action">
-        {draft.isAbstained(event.id) && !reviewed && <span>Unasserted candidate</span>}
-        {draft.needsReview(event.id) && (
-          <button
-            type="button"
-            className="quiet-button"
-            disabled={reviewed}
-            onClick={() => draft.markReviewed(event.id)}
-          >
-            {reviewed ? "Reviewed in draft" : "Mark reviewed"}
+      {arrange ? (
+        <button className="arrange-label" onClick={onChoose} type="button">
+          <strong>{chordLabel(event.value)}</strong>
+          <small>{start}</small>
+        </button>
+      ) : (
+        <>
+          <strong title={chordLabel(event.value)}>{chordLabel(event.value)}</strong>
+          <button type="button" className="secondary-button" ref={buttonRef} onClick={onChoose}>
+            Choose chord
           </button>
-        )}
-      </div>
-      <label>
-        Duration{" "}
-        <select
-          aria-label="Duration"
-          aria-invalid={durationErrorId === undefined ? undefined : true}
-          aria-describedby={durationErrorId}
-          value={event.endSample - event.startSample}
-          onChange={(change) => draft.setDuration(event.id, Number(change.target.value))}
-        >
-          <option value={event.endSample - event.startSample}>Current duration</option>
-          {draft.durationOptions(event.id).map(({ label, samples }) => (
-            <option key={label} value={samples}>
-              {label}
-            </option>
-          ))}
-        </select>
-      </label>
-      <label>
-        Move target{" "}
-        <select
-          aria-label="Move target"
-          value={target}
-          onChange={(change) => setTarget(change.target.value)}
-        >
-          <option value="">Choose another event</option>
-          {events
-            .filter(({ id }) => id !== event.id)
-            .map((entry) => (
-              <option key={entry.id} value={entry.id}>
-                {events.indexOf(entry) + 1}. {chordLabel(entry.value)}
-              </option>
-            ))}
-        </select>
-      </label>
-      <div className="editor-move-actions">
-        <button
-          type="button"
-          className="quiet-button"
-          disabled={target === ""}
-          onClick={() => move("before")}
-        >
-          Move before
-        </button>
-        <button
-          type="button"
-          className="quiet-button"
-          disabled={target === ""}
-          onClick={() => move("after")}
-        >
-          Move after
-        </button>
-      </div>
+          <div className="editor-review-action">
+            {draft.isAbstained(event.id) && !reviewed && <span>Unasserted candidate</span>}
+            {draft.needsReview(event.id) && (
+              <button
+                type="button"
+                className="quiet-button"
+                disabled={reviewed}
+                onClick={() => draft.markReviewed(event.id)}
+              >
+                {reviewed ? "Reviewed in draft" : "Mark reviewed"}
+              </button>
+            )}
+          </div>
+          <label>
+            Duration{" "}
+            <select
+              aria-label="Duration"
+              disabled={durations.length === 0}
+              aria-invalid={durationErrorId === undefined ? undefined : true}
+              aria-describedby={durationErrorId}
+              value={event.endSample - event.startSample}
+              onChange={(change) => draft.setDuration(event.id, Number(change.target.value))}
+            >
+              <option value={event.endSample - event.startSample}>Current duration</option>
+              {durations.map(({ label, samples }) => (
+                <option key={label} value={samples}>
+                  {label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Move target{" "}
+            <select
+              aria-label="Move target"
+              value={target}
+              onChange={(change) => setTarget(change.target.value)}
+            >
+              <option value="">Choose another event</option>
+              {moveTargets
+                .filter(({ id }) => id !== event.id)
+                .map((entry) => (
+                  <option key={entry.id} value={entry.id}>
+                    {entry.label}
+                  </option>
+                ))}
+            </select>
+          </label>
+          <div className="editor-move-actions">
+            <button
+              type="button"
+              className="quiet-button"
+              disabled={target === ""}
+              onClick={() => move("before")}
+            >
+              Move before
+            </button>
+            <button
+              type="button"
+              className="quiet-button"
+              disabled={target === ""}
+              onClick={() => move("after")}
+            >
+              Move after
+            </button>
+          </div>
+        </>
+      )}
       <output className="sr-only" aria-live="polite">
         {announcement}
       </output>

@@ -4,10 +4,14 @@ import { mkdtemp, rm, readFile, writeFile, rename } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { addLyricsDocument, parseProjectContract } from "@open-chords/domain";
+import { addLyricsDocument, canonicalSerialize, parseProjectContract } from "@open-chords/domain";
 import { afterEach, expect, it } from "vitest";
 
-import { openAlignmentJobs } from "../apps/desktop/src/main/alignment-jobs.ts";
+import {
+  alignmentLanguage,
+  alignmentWindows,
+  openAlignmentJobs,
+} from "../apps/desktop/src/main/alignment-jobs.ts";
 import { ALIGNMENT_PACKS } from "../apps/desktop/src/main/alignment-packs.ts";
 import { createContainedAlignmentWorker } from "../apps/desktop/src/main/alignment-worker.ts";
 import { LocalMediaService } from "../apps/desktop/src/main/local-media.ts";
@@ -882,7 +886,7 @@ it("retains cancellation and blocks other runtimes after unconfirmed teardown", 
   const context = await runnableJob();
   const script = `
     import assert from "node:assert/strict";
-    import { openAlignmentJobs } from "./apps/desktop/src/main/alignment-jobs.ts";
+    import { alignmentLanguage,openAlignmentJobs } from "./apps/desktop/src/main/alignment-jobs.ts";
     import { openModelStore } from "./apps/desktop/src/main/model-store.ts";
     import { openProjectLibrary } from "./apps/desktop/src/main/project-library.ts";
     import { CpuWorkCleanupFailure } from "./apps/desktop/src/main/cpu-work.ts";
@@ -964,3 +968,129 @@ it("keeps exact requests blocked and lyrics untimed when the required pack is ab
       .occurrences.every(({ timing }) => timing.state === "unmatched"),
   ).toBe(true);
 });
+
+it("selects an alignment pack for undetermined lyrics without overriding known languages", () => {
+  expect(alignmentLanguage({ language: "und", text: "[Intro]\rHello\r[Outro]" })).toBe("en");
+  expect(alignmentLanguage({ language: "und", text: "A line in English" })).toBe("en");
+  expect(alignmentLanguage({ language: "und", text: "\u041d\u043e\u0447\u044c" })).toBe("ru");
+  expect(alignmentLanguage({ language: "en-US", text: "one" })).toBe("en");
+  expect(alignmentLanguage({ language: "fr", text: "une nuit" })).toBe("fr");
+  expect(alignmentLanguage({ language: "und", text: "..." })).toBeUndefined();
+});
+
+it("bounds repeated words by their supplied lines before acoustic alignment", () => {
+  const p = addLyricsDocument(
+    project(),
+    { format: "lrc", language: "und", text: "[00:00.01]Hello hello\n[00:00.08]Hello again" },
+    "lyrics_windowed",
+  );
+  const doc = p.lyricsDocuments.at(-1)!;
+  const windows = alignmentWindows(p, doc, p.activeView!.analysisRevisionId);
+  expect(windows).toHaveLength(2);
+  expect(windows[0]!.lastTokenId).toBe(doc.tokens[1]!.id);
+  expect(windows[1]!.firstTokenId).toBe(doc.tokens[2]!.id);
+  expect(windows[0]!.endSample).toBe(windows[1]!.startSample);
+  expect(windows[1]!.startSample).toBe(Math.round(p.sampleRate * 0.08));
+});
+
+it("does not fence untimed subtitle words between consecutive cues", () => {
+  const p = addLyricsDocument(
+    project(),
+    {
+      format: "srt",
+      language: "en",
+      text: "1\n00:00:00,010 --> 00:00:00,080\nOne\nTwo\n\n2\n00:00:00,080 --> 00:00:00,100\nThree",
+    },
+    "lyrics_multiline",
+  );
+  expect(alignmentWindows(p, p.lyricsDocuments.at(-1)!, p.activeView!.analysisRevisionId)).toEqual(
+    [],
+  );
+});
+
+it("requeues a matching recipe after rollback removes its published alignment", async () => {
+  const { original, job, jobs, request, library, output, options } = await runnableJob();
+  const before = (await library.getSnapshot(original.id))!;
+  const completed = await jobs.run(job.id, { library, worker: async () => output });
+  const after = (await library.getSnapshot(original.id))!;
+  expect(await jobs.request({ ...request, project: after.project })).toEqual(completed);
+  await library.rollbackProject(original.id, before.projectRevisionId, after.projectRevisionId);
+  const restored = (await library.getSnapshot(original.id))!;
+  const recovered = await openAlignmentJobs(options);
+  const next = await recovered.request({ ...request, project: restored.project });
+  expect(next).toEqual(job);
+  expect(await recovered.list(original.id)).toEqual([job]);
+  const result = await recovered.run(next.id, { library, worker: async () => output });
+  expect(result).toMatchObject({ state: "succeeded", alignmentId: completed.alignmentId });
+  expect((await library.getSnapshot(original.id))!.project.lyricsAlignments).toEqual(
+    after.project.lyricsAlignments,
+  );
+});
+
+it("evicts old terminal line windows by byte size and still persists a new publication", async () => {
+  const context = await runnableJob();
+  const { options, job, request, library, output } = context;
+  const path = join(options.stateRoot, "alignment-jobs/state.json");
+  const limit = 4 * 1024 * 1024;
+  const anchors = Array.from({ length: 500 }, (_, i) => ({
+    id: "anchor_line_" + i,
+    lyricsDocumentId: request.lyricsDocumentId,
+    analysisRevisionId: request.analysisRevisionId,
+    startSample: i,
+    endSample: i + 1,
+    firstTokenId: "token_" + i,
+    lastTokenId: "token_" + i,
+  }));
+  function historical(i: number, count: number) {
+    const recipe = { ...job.recipe, anchors: anchors.slice(0, count), projectId: "project_" + i };
+    return {
+      ...job,
+      id: "alignment_job_" + i,
+      key: "sha256:" + createHash("sha256").update(canonicalSerialize(recipe)).digest("hex"),
+      recipe,
+      state: "blocked",
+      blockedReasons: ["missing_pack"],
+    };
+  }
+  const history = [];
+  let size = 3;
+  for (let i = 0; i < 100; i++) {
+    const current = historical(i, 500);
+    const added = Buffer.byteLength(canonicalSerialize([current])) - 3;
+    if (size + added > limit) break;
+    size += added;
+    history.push(current);
+  }
+  let low = 0;
+  let high = 500;
+  while (low < high) {
+    const count = Math.ceil((low + high) / 2);
+    if (
+      size + Buffer.byteLength(canonicalSerialize([historical(history.length, count)])) - 3 <=
+      limit
+    )
+      low = count;
+    else high = count - 1;
+  }
+  if (low > 0) history.push(historical(history.length, low));
+  const before = canonicalSerialize(history);
+  expect(Buffer.byteLength(before)).toBeLessThanOrEqual(limit);
+  expect(
+    Buffer.byteLength(before) + Buffer.byteLength(canonicalSerialize(job)) + 512,
+  ).toBeGreaterThan(limit);
+  await writeFile(path, before);
+  const reopened = await openAlignmentJobs(options);
+  const next = await reopened.request(request);
+  expect(next.state).toBe("queued");
+  expect(await reopened.get(history[0]!.id)).toBeNull();
+  const result = await reopened.run(next.id, { library, worker: async () => output });
+  expect(result.state).toBe("succeeded");
+  expect((await readFile(path)).length).toBeLessThanOrEqual(limit);
+  expect((await (await openAlignmentJobs(options)).get(next.id))?.alignmentId).toBe(
+    result.alignmentId,
+  );
+  expect(
+    (await library.getSnapshot(request.project.id))?.project.lyricsAlignments.at(-1)?.provenance
+      ?.recipeHash,
+  ).toBe(next.key);
+}, 30000);

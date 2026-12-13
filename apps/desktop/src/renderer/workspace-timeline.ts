@@ -1,4 +1,5 @@
 import {
+  chordSymbol,
   presentChord,
   materializeEffectiveTimeline,
   type ProjectContract,
@@ -17,7 +18,14 @@ export type WorkspaceTimeline = {
   durationSamples: number;
   regions: WorkspaceTimelineRegion[];
   beats: ProjectContract["analysisRevisions"][number]["timeline"]["bars"][number]["beats"];
-  chords: { id: string; startSample: number; endSample: number; label: string; state: string }[];
+  chords: {
+    id: string;
+    startSample: number;
+    endSample: number;
+    label: string;
+    state: string;
+    value: ChordValue | null;
+  }[];
   sections: ProjectContract["analysisRevisions"][number]["timeline"]["sectionRegions"];
 };
 
@@ -105,16 +113,20 @@ export function buildWorkspaceTimeline(project: ProjectContract): WorkspaceTimel
     durationSamples: project.durationSamples,
     regions,
     beats: timeline.bars.flatMap((bar) => bar.beats),
-    chords: timeline.chordEvents.map((event) => ({
-      id: event.id,
-      startSample: event.startSample,
-      endSample: event.endSample,
-      label:
+    chords: timeline.chordEvents.map((event) => {
+      const value =
         event.assertion.state === "abstained"
-          ? "Unknown chord"
-          : chordLabel(presentChord(event.value, project.activeView!.presentation)),
-      state: event.assertion.state,
-    })),
+          ? null
+          : presentChord(event.value, project.activeView!.presentation);
+      return {
+        id: event.id,
+        startSample: event.startSample,
+        endSample: event.endSample,
+        value,
+        label: value ? chordLabel(value) : "Unknown chord",
+        state: event.assertion.state,
+      };
+    }),
     sections: timeline.sectionRegions,
   };
 }
@@ -124,6 +136,14 @@ type ChordValue =
 
 export function chordLabel(value: ChordValue): string {
   if (value.kind === "no_chord") return "N";
+  if (
+    value.additions.length +
+      value.extensions.length +
+      value.omissions.length +
+      value.alterations.length <=
+    1
+  )
+    return chordSymbol(value);
   const quality = {
     augmented: "aug",
     diminished: "dim",
