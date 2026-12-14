@@ -119,7 +119,7 @@ it("publishes the captured view after later edits and retains a matching Receipt
   }
 });
 
-it.each([true, false])(
+it.each([true, false, "interrupted"] as const)(
   "retains full output after a receipt failure and respects deletion (deleted=%s)",
   async (deleted) => {
     const root = await realpath(await mkdtemp(join(tmpdir(), "oc-export-recovery-")));
@@ -129,6 +129,8 @@ it.each([true, false])(
       const library = await openProjectLibrary({
         stateRoot,
         faultInjector: (point) => {
+          if (deleted === "interrupted" && point === "before_trash_parent_sync")
+            throw new Error("interrupted");
           if (fail && point === "before_head_replace")
             throw new Error("simulated durable-write interruption");
         },
@@ -156,7 +158,7 @@ it.each([true, false])(
       if (deleted) {
         fail = false;
         const before = await library.readProject("project_golden");
-        await service.withSongDeletion(() =>
+        const removal = service.withSongDeletion(() =>
           library.deleteSong(
             "project_golden",
             before.projectRevisionId,
@@ -164,16 +166,27 @@ it.each([true, false])(
             async () => {},
           ),
         );
-        await library.createProject({ envelope: envelope(), records: goldenRecords() });
+        if (deleted === "interrupted") {
+          const outcome = await Promise.allSettled([removal]);
+          if (outcome[0].status !== "rejected") throw new Error("Expected failed sync");
+        } else {
+          await removal;
+          await library.createProject({ envelope: envelope(), records: goldenRecords() });
+        }
       }
-      expect(service.pendingRecovery).toBe(deleted ? 0 : 1);
-      expect(await readdir(join(stateRoot, "export-pending"))).toHaveLength(deleted ? 0 : 1);
+      expect(service.pendingRecovery).toBe(deleted === true ? 0 : 1);
+      expect(await readdir(join(stateRoot, "export-pending"))).toHaveLength(
+        deleted === true ? 0 : 1,
+      );
       expect(JSON.parse(await readFile(join(root, "export.json"), "utf8")).format).toBe(
         "open-chords/json-snapshot",
       );
       const reopened = await openProjectLibrary({ stateRoot });
       await openProjectExports({ library: reopened, stateRoot, pickTarget: async () => null });
-      expect(reopened.listExportReceipts("project_golden")).toHaveLength(deleted ? 0 : 1);
+      expect(reopened.listProjects()).toHaveLength(deleted === "interrupted" ? 0 : 1);
+      expect(
+        reopened.listProjects().flatMap(({ projectId }) => reopened.listExportReceipts(projectId)),
+      ).toHaveLength(deleted ? 0 : 1);
     } finally {
       await rm(root, { recursive: true, force: true });
     }

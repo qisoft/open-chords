@@ -61,7 +61,6 @@ type Options = {
     | "findLocalFileSourceByFingerprint"
     | "getSourceById"
     | "hasIndependentRecording"
-    | "hasAcquiredYouTubeRecording"
     | "listProjects"
     | "listYouTubeSources"
     | "migrateToCurrentSchema"
@@ -167,7 +166,7 @@ export class ProjectArchiveImports {
 
   // Source identity and immutable Snapshots belong to the Library. An archive may add an
   // unknown Source, which stays unavailable until relinked. A known Source is replaced by
-  // the Library's record. Historical acquisition IDs require independent evidence.
+  // the Library's record. Historical snapshot identities never establish recording verification.
   async #adoptLibrarySources(document: ArchivedProject): Promise<ArchivedProject> {
     const { library } = this.#options;
     const youtubeSources = await library.listYouTubeSources();
@@ -200,12 +199,8 @@ export class ProjectArchiveImports {
             source.identity.kind === "youtube" &&
             snapshot.provenance.kind === "youtube_acquisition" &&
             !snapshot.metadataObservationIds.length &&
-            createAcquiredSnapshot(snapshot).id === snapshot.id &&
-            library.hasAcquiredYouTubeRecording(
-              source.id,
-              snapshot.canonicalAudioFingerprint,
-              snapshot.durationSamples,
-            )
+            snapshot.provenance.videoId === source.identity.videoId &&
+            createAcquiredSnapshot(snapshot).id === snapshot.id
           )
             return [snapshot];
           return [];

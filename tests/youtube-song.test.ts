@@ -824,3 +824,45 @@ it("keeps independently registered secondary videos when deleting an imported ar
     await close();
   }
 });
+
+it("restores archive-attested audio after deleting and reacquiring a different recording", async () => {
+  const { options, offlineCache, changeAudio, createMedia, close } = await fixture();
+  const fresh = createMedia();
+  const { library, media, stateRoot } = options;
+  try {
+    const { projectId } = await openYouTubeSong(options, url);
+    const original = await library.readProject(projectId!);
+    const { document } = archivedProjectFor(original);
+    const path = join(stateRoot, "old.ocarchive");
+    await writeFile(
+      path,
+      writePortableProjectArchive({
+        document,
+        media: {
+          bytes: wav.subarray(44),
+          channels: 1,
+          encoding: "pcm_s16le",
+          sampleRate: 48000,
+          sourceSnapshotId: document.records.sources[0]!.snapshots[0]!.id,
+          ...document.records.projectRange,
+        },
+      }).archive,
+    );
+    await media.deleteSong(projectId!, original.projectRevisionId, projectId!);
+    changeAudio();
+    await openYouTubeSong({ ...options, media: fresh }, url);
+    const imports = new ProjectArchiveImports({
+      library,
+      cache: offlineCache,
+      pickArchive: async () => path,
+    });
+    expect(await imports.importArchive({ adoptOfflineMedia: true })).toMatchObject({
+      state: "imported",
+      offlineMedia: { verification: "archive_attested" },
+    });
+    expect(library.listProjects()).toHaveLength(2);
+  } finally {
+    await fresh.dispose();
+    await close();
+  }
+});

@@ -153,12 +153,10 @@ export class ProjectExports {
     this.#recovering = true;
     try {
       await remove();
+      // A failed Trash sync leaves the move visible but not necessarily durable.
+      if (this.#pendingRecovery) await this.#recoverPending(true);
     } finally {
-      try {
-        if (this.#pendingRecovery) await this.#recoverPending(true);
-      } finally {
-        this.#recovering = false;
-      }
+      this.#recovering = false;
     }
   }
 

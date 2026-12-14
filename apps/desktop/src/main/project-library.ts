@@ -534,6 +534,7 @@ export class ProjectLibrary {
 
   exportOwnerIsGone(projectId: string, revisionId: string | undefined, createdAt: string) {
     const entry = this.#entries.get(projectId);
+    if (this.#mutationBlockedError) throw this.#mutationBlockedError;
     if (!entry || entry.trashRecord?.deleteSongRevision) return true;
     if (entry.status === "damaged") return false;
     const first = entry.revisions[0];
