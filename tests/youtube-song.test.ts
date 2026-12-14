@@ -730,3 +730,30 @@ it("deletes saved YouTube metadata, recording and playback only after confirming
     await close();
   }
 });
+
+it("cleans repeated acquisitions on deletion and allows archive restoration", async () => {
+  const { options, createMedia, offlineCache, close } = await fixture();
+  const fresh = createMedia();
+  try {
+    const { projectId } = await openYouTubeSong(options, url);
+    const original = await options.library.readProject(projectId!);
+    const path = join(options.stateRoot, "backup.ocarchive");
+    const { document } = archivedProjectFor(original);
+    await writeFile(path, writePortableProjectArchive({ document }).archive);
+    await openYouTubeSong({ ...options, media: fresh }, url);
+    expect(await readdir(join(options.library.activeRoot, "source-snapshots"))).toHaveLength(2);
+    await options.media.deleteSong(projectId!, original.projectRevisionId, projectId!);
+    expect(await options.library.listYouTubeSources()).toEqual([]);
+    const imports = new ProjectArchiveImports({
+      library: options.library,
+      cache: offlineCache,
+      pickArchive: async () => path,
+    });
+    expect(await imports.importArchive({ adoptOfflineMedia: false })).toMatchObject({
+      state: "imported",
+    });
+  } finally {
+    await fresh.dispose();
+    await close();
+  }
+});

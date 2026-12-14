@@ -1309,3 +1309,37 @@ it("streams a full open-ended WAV range across verified read boundaries", async 
   expect(await response.text()).toBe("23456789");
   expect(starts).toEqual([2, 5, 8]);
 });
+
+it("revokes a delayed playback open before completing song deletion", async () => {
+  const stateRoot = await temporaryDirectory("oc-delete-open-");
+  const path = join(stateRoot, "external.wav");
+  await writeFile(path, monoPcmWav([0, 24, 128, 45]));
+  const library = await openProjectLibrary({ stateRoot });
+  const controlled = controlledReadFileSystem();
+  const media = createMediaService({
+    library,
+    fileSystem: controlled.fileSystem,
+    pickFile: async () => path,
+  });
+  const generationId = "generation_fixture";
+  const selected = await media.pickLocalFile(generationId);
+  if (selected.kind !== "selected") throw new Error("Missing file");
+  const { projectId, projectRevisionId } = await media.createProject({
+    generationId,
+    capabilityId: selected.capabilityId,
+    startSourceSample: 0,
+    endSourceSample: 4,
+  });
+  const started = controlled.block();
+  const opening = media.openPlayback({ generationId, projectId });
+  await started;
+  const deletion = media.deleteSong(projectId, projectRevisionId, projectId);
+  controlled.release();
+  const playback = await opening;
+  await deletion;
+  if (playback.kind !== "ready") throw new Error("Missing playback");
+  await expect(
+    media.readPlaybackRange({ capabilityId: playback.capabilityId, startByte: 0 }),
+  ).rejects.toThrow(/unavailable/);
+  await media.dispose();
+});

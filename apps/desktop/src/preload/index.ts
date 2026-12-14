@@ -387,19 +387,23 @@ const api: OpenChordsDesktopApi = {
     changeEditHistory,
     commitEditTransaction,
     getSnapshot: async (projectId) => {
+      const epoch = eventStream.epoch(projectId);
       const response = await getProjectSnapshot(projectId);
-      if (response.type === "project.snapshot") {
+      if (response.type === "project.snapshot" && epoch === eventStream.epoch(projectId)) {
         eventStream.synchronize(response.project.id, response.eventSequence);
       }
       return response;
     },
-    deleteSong: async (input) =>
-      invokeCapability(
+    deleteSong: async (input) => {
+      const response = await invokeCapability(
         DESKTOP_IPC_CHANNELS.projectDeleteSong,
         DeleteSongCommandSchema.parse({ ...input, ...envelope(), type: "project.delete_song" }),
-        (response): response is ProjectListResponse => response.type === "project.list",
+        (candidate): candidate is ProjectListResponse => candidate.type === "project.list",
         "Unexpected song deletion response",
-      ),
+      );
+      if (response.type === "project.list") eventStream.forget(input.projectId);
+      return response;
+    },
     list: listProjects,
     subscribe(listener) {
       listeners.add(listener);

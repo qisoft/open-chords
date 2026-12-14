@@ -387,13 +387,13 @@ export class DesktopCommandGateway {
     if (command.type === "lyrics.perform") return this.#performLyrics(command);
     if (command.type === "project.delete_song") {
       try {
-        if (!this.#mediaAuthority?.deleteSong || command.projectId !== command.confirmedProjectId)
+        const remove = this.#mediaAuthority?.deleteSong?.bind(this.#mediaAuthority);
+        if (!remove || command.projectId !== command.confirmedProjectId)
           throw new Error("Song deletion unavailable");
-        await this.#mediaAuthority.deleteSong(
-          command.projectId,
-          command.expectedProjectRevisionId,
-          command.confirmedProjectId,
-        );
+        const operation = () =>
+          remove(command.projectId, command.expectedProjectRevisionId, command.confirmedProjectId);
+        if (this.#youtube) await this.#youtube.withSongDeletion(operation);
+        else await operation();
         return this.#listProjects(command);
       } catch {
         return {

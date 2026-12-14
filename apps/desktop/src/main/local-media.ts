@@ -539,25 +539,49 @@ export class LocalMediaService {
     await recording?.pcm.release();
   }
 
+  readonly #playbackTails = new Map<string, Promise<void>>();
+
+  // Do not let verification publish a capability after this project's deletion.
+  async #withPlaybackLock<T>(id: string, work: () => Promise<T>): Promise<T> {
+    const previous = this.#playbackTails.get(id);
+    const { promise, resolve: unlock } = Promise.withResolvers<void>();
+    this.#playbackTails.set(id, promise);
+    try {
+      if (previous) await previous;
+      return await work();
+    } finally {
+      unlock();
+      if (this.#playbackTails.get(id) === promise) this.#playbackTails.delete(id);
+    }
+  }
+
   async deleteSong(
     projectId: string,
     expectedProjectRevisionId: string,
     confirmedProjectId: string,
   ) {
-    await this.#library.deleteSong(
-      projectId,
-      expectedProjectRevisionId,
-      confirmedProjectId,
-      async (id) => {
-        await this.#offlineCache?.remove(id);
-        if (this.#recording?.id === id) {
-          const recording = this.#recording;
-          this.#recording = undefined;
-          await recording.pcm.release();
+    await this.#runServiceOperation(() =>
+      this.#withPlaybackLock(projectId, async () => {
+        try {
+          await this.#library.deleteSong(
+            projectId,
+            expectedProjectRevisionId,
+            confirmedProjectId,
+            async (id) => {
+              await this.#offlineCache?.remove(id);
+              if (this.#recording?.id === id) {
+                const recording = this.#recording;
+                this.#recording = undefined;
+                await recording.pcm.release();
+              }
+            },
+          );
+        } finally {
+          if (!(await this.#library.getSnapshot(projectId)))
+            await this.#capabilities.revokeProjectPlayback(projectId);
         }
-      },
+      }),
     );
-    await this.#capabilities.revokeProjectPlayback(projectId);
   }
 
   #liveRecording(range: OfflineMediaRange) {
@@ -1058,7 +1082,9 @@ export class LocalMediaService {
   }
 
   openPlayback(input: { generationId: string; projectId: string }): Promise<LocalMediaPlayback> {
-    return this.#runGenerationOperation(input.generationId, () => this.#openPlayback(input));
+    return this.#runGenerationOperation(input.generationId, () =>
+      this.#withPlaybackLock(input.projectId, () => this.#openPlayback(input)),
+    );
   }
 
   async #openRecordingPlayback(

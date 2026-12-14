@@ -3022,3 +3022,42 @@ it("searches and selects lyrics through bounded IPC while Offline Mode denies lo
   });
   expect(requests).toBe(2);
 });
+
+it("resumes a confirmed legacy song deletion after the durable Trash move", async () => {
+  const stateRoot = await temporaryDirectory("oc-pending-deletion-");
+  const library = await openProjectLibrary({
+    stateRoot,
+    faultInjector(point) {
+      if (point === "after_trash_move") throw new Error("interrupted");
+    },
+  });
+  const videoId = "AAAAAAAAAAA",
+    id = "project_youtube_" + createHash("sha256").update(videoId).digest("hex").slice(0, 32);
+  const envelope = envelopeForProject(id);
+  envelope.payload.extensions["openchords.youtube"] = { videoId, title: "Music" };
+  const bytes = Buffer.alloc(192044, 4);
+  const fingerprint = "sha256:" + createHash("sha256").update(bytes).digest("hex");
+  const records = ownedRecords(),
+    source = records.sources[0]!,
+    locator = source.locators[0]!;
+  if (locator.kind !== "local_file") throw new Error("Missing file");
+  source.identity = { kind: "local_file", fingerprint };
+  source.snapshots[0]!.byteFingerprint = fingerprint;
+  locator.fingerprint = fingerprint;
+  locator.path = join(stateRoot, "imported-songs", "song-1jn16e", "recording.wav");
+  const job = join(stateRoot, "song-analysis", id, "analysis-jobs", "state.json");
+  for (const file of [locator.path, job]) {
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, bytes);
+  }
+  const { projectRevisionId } = await library.createProject({ envelope, records });
+  await expect(library.deleteSong(id, projectRevisionId, id, async () => {})).rejects.toThrow(
+    "interrupted",
+  );
+  expect(existsSync(locator.path)).toBe(true);
+  await expect(library.restoreTrashedProject(id)).rejects.toThrow("Restorable Project");
+  const reopened = await openProjectLibrary({ stateRoot });
+  expect(reopened.listProjects()).toEqual([]);
+  expect(existsSync(locator.path)).toBe(false);
+  expect(existsSync(job)).toBe(false);
+});

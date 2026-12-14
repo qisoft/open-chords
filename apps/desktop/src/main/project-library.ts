@@ -47,8 +47,7 @@ import {
   type AcquiredSnapshotPublication,
 } from "./acquired-snapshots.ts";
 import { syncDirectory } from "./filesystem-durability.ts";
-import type { OfflineMediaRange } from "./offline-media-cache.ts";
-import { offlineMediaEntryId } from "./offline-media-cache.ts";
+import { openOfflineMediaCache, type OfflineMediaRange } from "./offline-media-cache.ts";
 import {
   ExportReceiptSchema,
   locatorMatchesSourceIdentity,
@@ -67,6 +66,7 @@ import {
   validateStoredPayload,
   type StoredProjectPayload,
 } from "./project-payload.ts";
+import { recordingKey, songReferences, removeSongFiles } from "./song-cleanup.ts";
 import { windowsLocalVolumeCommand } from "./windows-local-volume-command.ts";
 import {
   writeYouTubeSources,
@@ -119,6 +119,7 @@ const ProjectHeadSchema = z.strictObject({
   sequence: z.number().int().positive(),
 });
 const TrashRecordSchema = z.strictObject({
+  deleteSongRevision: ProjectRevisionIdSchema.optional(),
   format: z.literal("open-chords/library-trash-record"),
   projectId: StableIdSchema,
   schemaVersion: z.literal("1.0"),
@@ -1380,63 +1381,60 @@ export class ProjectLibrary {
       throw new Error("Permanent deletion confirmation does not match");
     await this.#serializeMutation(() =>
       this.#runReconciledLifecycleMutation(async () => {
-        const song = this.#requireWritableEntry(projectId, expectedRevision);
-        const audio = new Set<string>();
-        const sources = new Set<string>();
-        const snapshots = new Set<string>();
-        // Protect references held by other songs, including rollback history and Trash.
-        const collect = (entry: LibraryEntry, keep: boolean) => {
-          for (const { payload } of entry.revisions) {
-            const range = payload.records.projectRange;
-            for (const source of payload.records.sources) {
-              if (keep) sources.delete(source.id);
-              else if (source.id === range.sourceId && source.identity.kind === "youtube")
-                sources.add(source.id);
-              for (const snapshot of source.snapshots) {
-                if (keep) snapshots.delete(snapshot.id);
-                else if (source.identity.kind === "youtube" && source.id === range.sourceId)
-                  snapshots.add(snapshot.id);
-                if (source.id !== range.sourceId) continue;
-                const id = offlineMediaEntryId({
-                  ...range,
-                  sourceSnapshotId: snapshot.id,
-                  canonicalAudioFingerprint: snapshot.canonicalAudioFingerprint,
-                  sampleRate: payload.envelope.payload.sampleRate,
-                });
-                if (keep) audio.delete(id);
-                else audio.add(id);
-              }
-            }
-          }
-        };
-        collect(song, false);
-        for (const [id, entry] of this.#entries) {
-          if (id === projectId) continue;
-          if (entry.status === "damaged") throw new Error("Cannot verify shared recordings");
-          collect(entry, true);
-        }
-        for (const id of audio) await removeAudio(id);
-        if (sources.size) {
-          await writeYouTubeSources(
-            this.#activeRoot,
-            this.#youtubeCatalog.filter((source) => !sources.has(source.id)),
-          );
-        }
-        // Only use paths from the validated acquisition catalog. A video can
-        // have other recordings that were never attached to this song.
-        for (const source of this.#acquiredCatalog) {
-          for (const snapshot of source.snapshots) {
-            if (!snapshots.has(snapshot.id)) continue;
-            const directory = join(this.#activeRoot, "source-snapshots", snapshot.id);
-            await assertManagedDirectory(this.#activeRoot, directory);
-            await rm(directory, { recursive: true });
-            await syncDirectory(dirname(directory));
-          }
-        }
-        await this.#trashProject(projectId);
-        await this.#permanentlyDeleteProject(projectId);
+        this.#requireWritableEntry(projectId, expectedRevision);
+        if ([...this.#entries.values()].some((entry) => entry.status === "damaged"))
+          throw new Error("Cannot verify shared recordings");
+        // The synced move commits permanent deletion. The marked Trash entry
+        // retains the exact cleanup inputs until all side effects have finished.
+        await this.#trashProject(projectId, expectedRevision);
+        await this.#finishSongDeletion(projectId, removeAudio);
       }),
     );
+  }
+
+  async #finishSongDeletion(projectId: string, removeAudio: (id: string) => Promise<void>) {
+    const song = this.#entries.get(projectId);
+    if (
+      song?.status !== "trashed" ||
+      !song.revision ||
+      song.trashRecord?.projectId !== projectId ||
+      song.trashRecord.deleteSongRevision !== song.revision.revision.projectRevisionId
+    )
+      throw new Error("Invalid pending song deletion");
+    const { audio, videos, recordings, files } = songReferences(song.revisions);
+    for (const [id, entry] of this.#entries) {
+      if (id === projectId) continue;
+      if (entry.status === "damaged") throw new Error("Cannot verify shared recordings");
+      const retained = songReferences(entry.revisions);
+      for (const value of retained.audio) audio.delete(value);
+      for (const value of retained.videos) videos.delete(value);
+      for (const value of retained.recordings) recordings.delete(value);
+      for (const [path, fingerprint] of files)
+        if (retained.fingerprints.has(fingerprint)) files.delete(path);
+    }
+    for (const id of audio) await removeAudio(id);
+    await removeSongFiles(this.#stateRoot, projectId, files);
+    const catalog = this.#youtubeCatalog.filter(
+      (source) => source.identity.kind !== "youtube" || !videos.has(source.identity.videoId),
+    );
+    if (catalog.length !== this.#youtubeCatalog.length)
+      await writeYouTubeSources(this.#activeRoot, catalog);
+    const parent = join(this.#activeRoot, "source-snapshots");
+    for (const source of this.#acquiredCatalog) {
+      for (const snapshot of source.snapshots) {
+        if (
+          source.identity.kind !== "youtube" ||
+          !recordings.has(recordingKey(source.identity.videoId, snapshot))
+        )
+          continue;
+        await assertManagedDirectory(this.#activeRoot, parent);
+        const directory = join(parent, snapshot.id);
+        await assertManagedDirectory(this.#activeRoot, directory);
+        await rm(directory, { recursive: true });
+        await syncDirectory(parent);
+      }
+    }
+    await this.#permanentlyDeleteProject(projectId);
   }
 
   async trashProject(projectId: string): Promise<void> {
@@ -1445,7 +1443,7 @@ export class ProjectLibrary {
     );
   }
 
-  async #trashProject(projectId: string) {
+  async #trashProject(projectId: string, deleteSongRevision?: string) {
     const entry = this.#entries.get(projectId);
     if (entry === undefined || entry.location === "trashed")
       throw new Error("Project was not found");
@@ -1458,6 +1456,7 @@ export class ProjectLibrary {
       format: "open-chords/library-trash-record",
       projectId,
       schemaVersion: "1.0",
+      ...(deleteSongRevision ? { deleteSongRevision } : {}),
       trashedAt: this.#now().toISOString(),
     });
     await atomicWriteFile(join(source, "TRASH.json"), canonicalSerialize(trashRecord));
@@ -1478,7 +1477,8 @@ export class ProjectLibrary {
     await this.#serializeMutation(() =>
       this.#runReconciledLifecycleMutation(async () => {
         const entry = this.#entries.get(projectId);
-        if (entry?.location !== "trashed") throw new Error("Trashed Project was not found");
+        if (entry?.location !== "trashed" || entry.trashRecord?.deleteSongRevision)
+          throw new Error("Restorable Project was not found");
         const source = this.#projectDirectory(projectId, "trashed");
         await assertManagedDirectory(this.#activeRoot, source);
         const target = this.#projectDirectory(projectId, "active");
@@ -1503,7 +1503,11 @@ export class ProjectLibrary {
     if (confirmation !== projectId)
       throw new Error("Permanent deletion confirmation does not match");
     await this.#serializeMutation(() =>
-      this.#runReconciledLifecycleMutation(() => this.#permanentlyDeleteProject(projectId)),
+      this.#runReconciledLifecycleMutation(async () => {
+        if (this.#entries.get(projectId)?.trashRecord?.deleteSongRevision)
+          throw new Error("Song cleanup is pending");
+        await this.#permanentlyDeleteProject(projectId);
+      }),
     );
   }
 
@@ -1512,13 +1516,18 @@ export class ProjectLibrary {
     if (entry?.location !== "trashed") throw new Error("Project must be in Library Trash");
     const projectDirectory = this.#projectDirectory(projectId, "trashed");
     await assertManagedDirectory(this.#activeRoot, projectDirectory);
-    await rm(projectDirectory, { recursive: true });
+    const staging = join(this.#activeRoot, "staging");
+    await assertManagedDirectory(this.#activeRoot, staging);
+    const discarded = join(staging, "deleted-" + randomUUID());
+    await rename(projectDirectory, discarded);
     try {
+      await syncDirectory(staging);
       await this.#faultInjector("before_permanent_delete_parent_sync");
       await syncDirectory(join(this.#activeRoot, "trash"));
     } catch (error) {
       throw new ProjectLifecycleDurabilityError(error);
     }
+    await rm(discarded, { recursive: true });
     await this.#faultInjector("after_permanent_delete");
     await this.#refreshEntries();
     await this.#collectUnreferencedObjects();
@@ -1533,6 +1542,7 @@ export class ProjectLibrary {
           if (
             entry.location === "trashed" &&
             entry.trashRecord !== undefined &&
+            !entry.trashRecord.deleteSongRevision &&
             new Date(entry.trashRecord.trashedAt) < threshold
           ) {
             const projectDirectory = this.#projectDirectory(projectId, "trashed");
@@ -1817,6 +1827,19 @@ export class ProjectLibrary {
       await ensureManagedDirectory(this.#activeRoot, directory);
     await this.#refreshEntries();
     await scavengeDirectory(this.#activeRoot, join(this.#activeRoot, "staging"));
+    for (const [id, entry] of this.#entries) {
+      if (!entry.trashRecord?.deleteSongRevision) continue;
+      try {
+        const cache = await openOfflineMediaCache({ stateRoot: this.#stateRoot });
+        await this.#runReconciledLifecycleMutation(() =>
+          this.#finishSongDeletion(id, (key) => cache.remove(key)),
+        );
+      } catch (error) {
+        if (this.#mutationBlockedError) throw error;
+        // Keep the marker for the next open if a file is locked or references are damaged.
+        console.warn("Song cleanup deferred until the next library open");
+      }
+    }
     await this.#migrateExistingProjects();
     await this.#collectUnreferencedObjects();
   }
