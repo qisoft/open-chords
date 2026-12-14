@@ -2,7 +2,6 @@ import { lstat } from "node:fs/promises";
 
 import { canonicalSerialize } from "@open-chords/domain";
 
-import { createAcquiredSnapshot } from "./acquired-snapshots.ts";
 import { readBoundedFile } from "./bounded-file.ts";
 import {
   OfflineMediaBlockedError,
@@ -18,6 +17,7 @@ import {
   type InspectedArchive,
 } from "./project-archive-inspection.ts";
 import { ARCHIVE_ZIP_LIMITS } from "./project-archive-zip.ts";
+import { acquiredSnapshotId } from "./project-library-records.ts";
 import type { ProjectLibrary } from "./project-library.ts";
 import { assertValidProjectPayload } from "./project-payload.ts";
 
@@ -200,7 +200,7 @@ export class ProjectArchiveImports {
             snapshot.provenance.kind === "youtube_acquisition" &&
             !snapshot.metadataObservationIds.length &&
             snapshot.provenance.videoId === source.identity.videoId &&
-            createAcquiredSnapshot(snapshot).id === snapshot.id
+            acquiredSnapshotId(snapshot) === snapshot.id
           )
             return [snapshot];
           return [];
