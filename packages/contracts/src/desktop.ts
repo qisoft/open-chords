@@ -55,6 +55,7 @@ export const DESKTOP_IPC_CHANNELS = {
   projectChanged: "open-chords:project:changed",
   projectCommitEditTransaction: "open-chords:project:commit-edit-transaction",
   projectGetSnapshot: "open-chords:project:get-snapshot",
+  projectDeleteSong: "open-chords:project:delete-song",
   projectList: "open-chords:project:list",
   mediaCreateProject: "open-chords:media:create-project",
   mediaOpenPlayback: "open-chords:media:open-playback",
@@ -102,6 +103,14 @@ export const ProjectSnapshotCommandSchema = z.strictObject({
   ...correlatedEnvelope,
   projectId: DesktopProjectIdSchema,
   type: z.literal("project.get_snapshot"),
+});
+
+export const DeleteSongCommandSchema = z.strictObject({
+  ...correlatedEnvelope,
+  type: z.literal("project.delete_song"),
+  projectId: DesktopProjectIdSchema,
+  confirmedProjectId: DesktopProjectIdSchema,
+  expectedProjectRevisionId: DesktopProjectRevisionIdSchema,
 });
 
 export const ProjectListCommandSchema = z.strictObject({
@@ -242,6 +251,7 @@ export const DesktopCommandSchema = z.discriminatedUnion("type", [
   CreateMediaProjectCommandSchema,
   OpenMediaPlaybackCommandSchema,
   PickLocalFileCommandSchema,
+  DeleteSongCommandSchema,
   ProjectListCommandSchema,
   ProjectSnapshotCommandSchema,
   RelinkMediaSourceCommandSchema,
@@ -403,6 +413,7 @@ export const DesktopResponseSchema = z.discriminatedUnion("type", [
       .array(
         z.strictObject({
           compatibility: z.enum(["read_only", "writable"]),
+          artist: z.string().max(500).optional(),
           title: z.string().max(500).optional(),
           durationSeconds: z.number().nonnegative().optional(),
           hasLyrics: z.boolean().optional(),
@@ -602,6 +613,11 @@ export type OpenChordsDesktopApi = {
       transaction: z.infer<typeof EditTransactionSchema>;
     }): Promise<DesktopErrorResponse | ProjectCommittedResponse>;
     getSnapshot(projectId: string): Promise<DesktopErrorResponse | ProjectSnapshotResponse>;
+    deleteSong(input: {
+      projectId: string;
+      confirmedProjectId: string;
+      expectedProjectRevisionId: string;
+    }): Promise<DesktopErrorResponse | ProjectListResponse>;
     list(): Promise<DesktopErrorResponse | ProjectListResponse>;
     subscribe(
       listener: (

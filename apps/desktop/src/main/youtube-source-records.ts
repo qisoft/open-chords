@@ -145,6 +145,11 @@ export async function appendYouTubeObservation(
   validate?.(source);
   if (sources.length > MAX_SOURCES)
     throw new YouTubeMetadataCapacityError("YouTube Source catalog limit reached");
+  await writeYouTubeSources(root, sources, signal);
+  return source;
+}
+
+export async function writeYouTubeSources(root: string, sources: Source[], signal?: AbortSignal) {
   const data = canonicalSerialize(catalogSchema.parse({ version: 1, sources }));
   if (Buffer.byteLength(data) > 8 * 1024 * 1024)
     throw new YouTubeMetadataCapacityError("YouTube Source catalog limit reached");
@@ -163,5 +168,4 @@ export async function appendYouTubeObservation(
   } finally {
     await rm(temp, { force: true });
   }
-  return source;
 }

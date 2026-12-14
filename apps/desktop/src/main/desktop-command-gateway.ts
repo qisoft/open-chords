@@ -95,10 +95,14 @@ export type ProjectAuthority = {
     project: ProjectContract;
     projectRevisionId: string;
   } | null>;
-  songSummary?(
-    id: string,
-  ):
-    | { title: string; durationSeconds: number; hasLyrics: boolean; chordsReady: boolean }
+  songSummary?(id: string):
+    | {
+        artist?: string;
+        title: string;
+        durationSeconds: number;
+        hasLyrics: boolean;
+        chordsReady: boolean;
+      }
     | undefined;
   listProjects(): readonly {
     compatibility?: "read_only" | "writable";
@@ -109,6 +113,11 @@ export type ProjectAuthority = {
 };
 
 export type LocalMediaAuthority = {
+  deleteSong?(
+    projectId: string,
+    expectedProjectRevisionId: string,
+    confirmedProjectId: string,
+  ): Promise<void>;
   createProject(input: {
     capabilityId: string;
     endSourceSample: number;
@@ -376,6 +385,28 @@ export class DesktopCommandGateway {
     if (command.type === "alignment.perform") return this.#performAlignment(command);
     if (command.type === "models.perform") return this.#performModels(command);
     if (command.type === "lyrics.perform") return this.#performLyrics(command);
+    if (command.type === "project.delete_song") {
+      try {
+        if (!this.#mediaAuthority?.deleteSong || command.projectId !== command.confirmedProjectId)
+          throw new Error("Song deletion unavailable");
+        await this.#mediaAuthority.deleteSong(
+          command.projectId,
+          command.expectedProjectRevisionId,
+          command.confirmedProjectId,
+        );
+        return this.#listProjects(command);
+      } catch {
+        return {
+          action: "none",
+          response: errorResponse(
+            "capability_unavailable",
+            "Could not complete deletion. Check the refreshed library before trying again.",
+            true,
+            command,
+          ),
+        };
+      }
+    }
     if (command.type === "project.list") return this.#listProjects(command);
     if (command.type === "project.get_snapshot") return this.#readSnapshot(command);
     if (
@@ -527,7 +558,9 @@ export class DesktopCommandGateway {
     }
   }
 
-  #listProjects(command: Extract<DesktopCommand, { type: "project.list" }>): DesktopGatewayResult {
+  #listProjects(
+    command: Extract<DesktopCommand, { type: "project.list" | "project.delete_song" }>,
+  ): DesktopGatewayResult {
     const projects = this.#authority
       .listProjects()
       .filter(

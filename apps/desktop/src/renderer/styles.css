@@ -3776,3 +3776,124 @@ summary {
   border-color: var(--accent);
   color: var(--accent);
 }
+
+.artist-search,
+.artist-index,
+.artist-group h2,
+.delete-confirm div {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.artist-search {
+  margin: 24px 0 16px;
+  padding: 12px 18px;
+  border: 1px solid var(--rule);
+  border-radius: var(--pill);
+  color: var(--muted);
+}
+.artist-search:focus-within {
+  border-color: var(--accent);
+}
+.artist-search input {
+  min-width: 0;
+  flex: 1;
+  color: var(--color-foreground);
+  outline: none;
+}
+.artist-index {
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.artist-index button,
+.delete-confirm button {
+  border-radius: var(--pill);
+  padding: 7px 12px;
+  font-size: 14px;
+  font-weight: 600;
+}
+.artist-index button:hover,
+.delete-confirm button:hover {
+  background: var(--rule);
+}
+.artist-index button[aria-pressed="true"] {
+  background: var(--accent);
+  color: var(--ink);
+}
+.artist-group h2 {
+  margin: 30px 0 12px;
+  font-size: 24px;
+  font-weight: 650;
+  letter-spacing: -0.03em;
+  overflow-wrap: anywhere;
+}
+.artist-group h2 button {
+  min-width: 0;
+  text-align: left;
+}
+.artist-group h2 button:hover,
+.library-note button {
+  color: var(--accent);
+}
+.artist-group small {
+  color: var(--muted);
+  font-size: 14px;
+  font-weight: 400;
+  letter-spacing: normal;
+  flex-shrink: 0;
+}
+.delete-song {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  color: var(--muted);
+}
+.delete-song:hover {
+  background: #e99ba31a;
+  color: var(--color-error);
+}
+.delete-confirm {
+  margin: auto;
+  padding: 28px;
+  max-width: min(440px, 90vw);
+  border-radius: 22px;
+  border: 1px solid var(--rule);
+  background: #201c1b;
+  color: inherit;
+  overflow-wrap: anywhere;
+}
+.delete-confirm::backdrop {
+  background: #000a;
+}
+.delete-confirm h2 {
+  font-size: 24px;
+  font-weight: 650;
+  margin-bottom: 16px;
+}
+.delete-confirm p {
+  margin: 10px 0 24px;
+  color: var(--muted);
+}
+.delete-confirm div {
+  justify-content: flex-end;
+  flex-wrap: wrap;
+}
+.delete-confirm button:last-child {
+  color: var(--ink);
+  background: var(--color-error);
+}
+.song-lyrics-query {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 14px 0 8px;
+}
+.song-lyrics-query input {
+  min-width: 0;
+  flex: 1 1 200px;
+  border: 1px solid var(--rule);
+  padding: 10px 14px;
+  border-radius: var(--pill);
+  background: var(--ink);
+}

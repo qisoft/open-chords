@@ -701,3 +701,32 @@ it("retains the selected project across canonical URL variants only", () => {
   expect(sameYouTubeVideo(url, youTubeWatchUrl(videoId) + "&v=BBBBBBBBBBB")).toBe(false);
   expect(sameYouTubeVideo(url, "https://example.com/watch?v=" + videoId)).toBe(false);
 });
+
+it("deletes saved YouTube metadata, recording and playback only after confirming the current song", async () => {
+  const { options, offlineCache, close } = await fixture();
+  const { library, media, stateRoot } = options;
+  try {
+    const { projectId } = await openYouTubeSong({ ...options, saveOffline: true }, url);
+    if (!projectId) throw new Error("Missing project");
+    const { projectRevisionId } = await library.readProject(projectId);
+    expect(library.songSummary(projectId)).toMatchObject({ title: "Song", artist: "Artist" });
+    const playback = await media.openPlayback({ generationId: "generation_fixture", projectId });
+    if (playback.kind !== "ready") throw new Error("Missing playback");
+    await expect(media.deleteSong(projectId, projectRevisionId, "another")).rejects.toThrow(
+      /confirmation/,
+    );
+    await expect(media.deleteSong(projectId, "stale", projectId)).rejects.toThrow(/stale/);
+    expect(await offlineCache.list()).toHaveLength(1);
+    await media.deleteSong(projectId, projectRevisionId, projectId);
+    await expect(
+      media.readPlaybackRange({ capabilityId: playback.capabilityId, startByte: 0 }),
+    ).rejects.toThrow(/unavailable/);
+    expect(await offlineCache.list()).toEqual([]);
+    const reopened = await openProjectLibrary({ stateRoot });
+    expect(reopened.listProjects()).toEqual([]);
+    expect(await reopened.listYouTubeSources()).toEqual([]);
+    expect(await readdir(join(reopened.activeRoot, "source-snapshots"))).toEqual([]);
+  } finally {
+    await close();
+  }
+});

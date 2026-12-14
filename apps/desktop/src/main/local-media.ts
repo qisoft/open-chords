@@ -241,6 +241,16 @@ class MediaCapabilityRegistry {
     return this.#playback.get(capabilityId)?.lease ?? null;
   }
 
+  async revokeProjectPlayback(projectId: string) {
+    const releases: PlaybackLease[] = [];
+    for (const [id, entry] of this.#playback) {
+      if (entry.projectId !== projectId) continue;
+      this.#playback.delete(id);
+      releases.push(entry.lease);
+    }
+    await releaseLeases(releases);
+  }
+
   retainRecording(id: string) {
     for (const { lease, generationId } of this.#playback.values()) {
       if (
@@ -527,6 +537,27 @@ export class LocalMediaService {
     const recording = this.#recording;
     this.#recording = undefined;
     await recording?.pcm.release();
+  }
+
+  async deleteSong(
+    projectId: string,
+    expectedProjectRevisionId: string,
+    confirmedProjectId: string,
+  ) {
+    await this.#library.deleteSong(
+      projectId,
+      expectedProjectRevisionId,
+      confirmedProjectId,
+      async (id) => {
+        await this.#offlineCache?.remove(id);
+        if (this.#recording?.id === id) {
+          const recording = this.#recording;
+          this.#recording = undefined;
+          await recording.pcm.release();
+        }
+      },
+    );
+    await this.#capabilities.revokeProjectPlayback(projectId);
   }
 
   #liveRecording(range: OfflineMediaRange) {

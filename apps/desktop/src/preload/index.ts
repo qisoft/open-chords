@@ -18,6 +18,7 @@ import {
   OpenMediaPlaybackCommandSchema,
   PickLocalFileCommandSchema,
   ProjectEventSchema,
+  DeleteSongCommandSchema,
   ProjectListCommandSchema,
   ProjectSnapshotCommandSchema,
   RelinkMediaSourceCommandSchema,
@@ -392,6 +393,13 @@ const api: OpenChordsDesktopApi = {
       }
       return response;
     },
+    deleteSong: async (input) =>
+      invokeCapability(
+        DESKTOP_IPC_CHANNELS.projectDeleteSong,
+        DeleteSongCommandSchema.parse({ ...input, ...envelope(), type: "project.delete_song" }),
+        (response): response is ProjectListResponse => response.type === "project.list",
+        "Unexpected song deletion response",
+      ),
     list: listProjects,
     subscribe(listener) {
       listeners.add(listener);
