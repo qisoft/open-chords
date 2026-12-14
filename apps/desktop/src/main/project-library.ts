@@ -1431,7 +1431,23 @@ export class ProjectLibrary {
     );
   }
 
-  async #finishSongDeletion(projectId: string, removeAudio: (id: string) => Promise<void>) {
+  #videoMarker(video: string) {
+    return join(
+      this.#activeRoot,
+      "deferred-media",
+      ".delete-video-" + createHash("sha256").update(video).digest("hex"),
+    );
+  }
+
+  #audioMarker(key: string) {
+    return join(this.#activeRoot, "deferred-media", ".delete-audio-" + key);
+  }
+
+  async #finishSongDeletion(
+    projectId: string,
+    removeAudio: (id: string) => Promise<void>,
+    batch = false,
+  ) {
     const song = this.#entries.get(projectId);
     if (
       song?.status !== "trashed" ||
@@ -1448,29 +1464,30 @@ export class ProjectLibrary {
     );
     // Secondary archive sources may retain a video but cannot initiate cleanup.
     // Carry forward the primary owner's deletion intent until its last reference.
-    const marker = (video: string) =>
-      join(this.#activeRoot, ".delete-video-" + createHash("sha256").update(video).digest("hex"));
-    const audioMarker = (key: string) => join(this.#activeRoot, ".delete-audio-" + key);
+    const markers = join(this.#activeRoot, "deferred-media");
+    await ensureManagedDirectory(this.#activeRoot, markers);
     if (song.trashRecord.deferredOnly) {
       owned.clear();
       videos.clear();
-      for (const key of audio) if (!(await pathEntryExists(audioMarker(key)))) audio.delete(key);
+      for (const key of audio)
+        if (!(await pathEntryExists(this.#audioMarker(key)))) audio.delete(key);
     }
-    for (const video of allVideos) if (await pathEntryExists(marker(video))) videos.add(video);
+    for (const video of allVideos)
+      if (await pathEntryExists(this.#videoMarker(video))) videos.add(video);
     for (const [id, entry] of this.#entries) {
       if (id === projectId) continue;
       if (entry.status === "damaged") throw new Error("Cannot verify shared recordings");
       const retained = songReferences(this.#stateRoot, entry.revisions, this.#locatorCatalog);
       for (const value of retained.audio)
-        if (audio.delete(value)) await atomicWriteFile(audioMarker(value), value);
+        if (audio.delete(value)) await atomicWriteFile(this.#audioMarker(value), value);
       for (const value of retained.allVideos)
-        if (videos.delete(value)) await atomicWriteFile(marker(value), value);
+        if (videos.delete(value)) await atomicWriteFile(this.#videoMarker(value), value);
       for (const fingerprint of files.values())
         if (retained.fingerprints.has(fingerprint)) shared.add(fingerprint);
     }
     for (const id of audio) {
       await removeAudio(id);
-      await rm(audioMarker(id), { force: true });
+      await rm(this.#audioMarker(id), { force: true });
     }
     await removeSongFiles(this.#stateRoot, projectId, files, owned, shared);
     const catalog = this.#youtubeCatalog.filter(
@@ -1491,9 +1508,15 @@ export class ProjectLibrary {
         await syncDirectory(parent);
       }
     }
-    for (const video of videos) await rm(marker(video), { force: true });
-    if (videos.size) await syncDirectory(this.#activeRoot);
-    await this.#permanentlyDeleteProject(projectId);
+    for (const video of videos) await rm(this.#videoMarker(video), { force: true });
+    await syncDirectory(markers);
+    if (batch) {
+      this.#youtubeCatalog = catalog;
+      this.#acquiredCatalog = this.#acquiredCatalog.filter(
+        (source) => source.identity.kind !== "youtube" || !videos.has(source.identity.videoId),
+      );
+    }
+    await this.#permanentlyDeleteProject(projectId, batch);
   }
 
   async trashProject(projectId: string): Promise<void> {
@@ -1570,15 +1593,35 @@ export class ProjectLibrary {
     );
   }
 
-  async #discardTrashEntry(projectId: string) {
+  async #discardTrashEntry(projectId: string, batch = false) {
     const entry = this.#entries.get(projectId);
     if (
       entry?.location !== "trashed" ||
       !entry.trashRecord ||
       !entry.revision ||
-      [...this.#entries.values()].some((other) => other.status === "damaged")
+      entry.status === "damaged" ||
+      entry.trashRecord.projectId !== projectId
     )
-      return this.#permanentlyDeleteProject(projectId);
+      return this.#permanentlyDeleteProject(projectId, batch);
+    const markers = join(this.#activeRoot, "deferred-media");
+    if (!(await pathEntryExists(markers))) return this.#permanentlyDeleteProject(projectId, batch);
+    await assertManagedDirectory(this.#activeRoot, markers);
+    const refs = songReferences(this.#stateRoot, entry.revisions, this.#locatorCatalog);
+    let pending = false;
+    for (const video of refs.allVideos)
+      if (await pathEntryExists(this.#videoMarker(video))) pending = true;
+    for (const key of refs.audio) if (await pathEntryExists(this.#audioMarker(key))) pending = true;
+    for (const path of refs.files.keys()) {
+      if (
+        path ===
+          join(this.#stateRoot, "imported-songs", basename(dirname(path)), "recording.wav") &&
+        (await pathEntryExists(join(dirname(path), ".managed-recording")))
+      )
+        pending = true;
+    }
+    if (!pending) return this.#permanentlyDeleteProject(projectId, batch);
+    if ([...this.#entries.values()].some((other) => other.status === "damaged"))
+      throw new Error("Cannot verify shared recordings");
     // Ordinary Trash may release the last reference to previously deleted media.
     // Commit the removal before acting on ownership markers, so it can be resumed.
     const directory = this.#projectDirectory(projectId, "trashed");
@@ -1591,10 +1634,10 @@ export class ProjectLibrary {
     await atomicWriteFile(join(directory, "TRASH.json"), canonicalSerialize(record));
     entry.trashRecord = record;
     const cache = await openOfflineMediaCache({ stateRoot: this.#stateRoot });
-    await this.#finishSongDeletion(projectId, (key) => cache.remove(key));
+    await this.#finishSongDeletion(projectId, (key) => cache.remove(key), batch);
   }
 
-  async #permanentlyDeleteProject(projectId: string) {
+  async #permanentlyDeleteProject(projectId: string, batch = false) {
     const entry = this.#entries.get(projectId);
     if (entry?.location !== "trashed") throw new Error("Project must be in Library Trash");
     const projectDirectory = this.#projectDirectory(projectId, "trashed");
@@ -1612,6 +1655,10 @@ export class ProjectLibrary {
     }
     await rm(discarded, { recursive: true });
     await this.#faultInjector("after_permanent_delete");
+    if (batch) {
+      this.#entries.delete(projectId);
+      return;
+    }
     await this.#refreshEntries();
     await this.#collectUnreferencedObjects();
   }
@@ -1631,7 +1678,7 @@ export class ProjectLibrary {
             const projectDirectory = this.#projectDirectory(projectId, "trashed");
             await assertManagedDirectory(this.#activeRoot, projectDirectory);
             await this.#faultInjector("before_empty_trash_remove");
-            await this.#discardTrashEntry(projectId);
+            await this.#discardTrashEntry(projectId, true);
             deleted.push(projectId);
           }
         }

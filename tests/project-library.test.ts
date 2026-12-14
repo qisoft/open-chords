@@ -20,6 +20,7 @@ import { canonicalSerialize, parseProjectContract } from "@open-chords/domain";
 import { afterEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 
+import { openOfflineMediaCache } from "../apps/desktop/src/main/offline-media-cache.ts";
 import type { ProjectOwnedRecords } from "../apps/desktop/src/main/project-library-records.ts";
 import {
   openProjectLibrary,
@@ -3053,6 +3054,22 @@ it.each([true, false, "empty", "permanent"] as const)(
       writeFileSync(file, bytes);
     }
     const { projectRevisionId } = await library.createProject({ envelope, records });
+    const cache = await openOfflineMediaCache({ stateRoot, reserveBytes: 0 });
+    const range = {
+      ...records.projectRange,
+      sampleRate: 48000,
+      canonicalAudioFingerprint: source.snapshots[0]!.canonicalAudioFingerprint,
+      sourceSnapshotId: source.snapshots[0]!.id,
+    };
+    const storeRange = async (sourceId: string) =>
+      cache.store({
+        range: { ...range, sourceId },
+        bytes: Buffer.alloc(96000),
+        verification: "archive_attested",
+        archiveManifestHash: fingerprint,
+      });
+    await storeRange(source.id);
+    const control = await storeRange("source_control");
     if (shared) {
       writeFileSync(join(dirname(locator.path), ".managed-recording"), "sha");
       const copy = structuredClone(records);
@@ -3074,6 +3091,7 @@ it.each([true, false, "empty", "permanent"] as const)(
     await expect(library.restoreTrashedProject(id)).rejects.toThrow("Restorable Project");
     const reopened = await openProjectLibrary({ stateRoot });
     expect(existsSync(locator.path)).toBe(Boolean(shared));
+    expect(await cache.list()).toHaveLength(shared ? 2 : 1);
     expect(await reopened.listYouTubeSources()).toHaveLength(shared ? 1 : 0);
     if (typeof shared === "string") {
       await reopened.trashProject("project_copy");
@@ -3081,16 +3099,14 @@ it.each([true, false, "empty", "permanent"] as const)(
       else await reopened.permanentlyDeleteProject("project_copy", "project_copy");
     } else if (shared) {
       const other = await reopened.readProject("project_copy");
-      await reopened.deleteSong(
-        "project_copy",
-        other.projectRevisionId,
-        "project_copy",
-        async () => {},
+      await reopened.deleteSong("project_copy", other.projectRevisionId, "project_copy", (key) =>
+        cache.remove(key),
       );
     }
     expect(reopened.listProjects()).toEqual([]);
     expect(existsSync(locator.path)).toBe(false);
     expect(existsSync(job)).toBe(false);
+    expect((await cache.list()).map((entry) => entry.id)).toEqual([control.entry.id]);
     expect(await reopened.listYouTubeSources()).toEqual([]);
   },
 );
