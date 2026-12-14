@@ -140,21 +140,25 @@ export async function openYouTubeSong(
         throw new Error("Unverified YouTube recording");
       signal.throwIfAborted();
       if (!snapshot) {
+        // A changed recording can outlive the original project. Prefer its
+        // exact binding, otherwise use a survivor for the confirmation below.
+        let survivor;
         const variant = projectKey(videoId + ":" + acquired.canonicalAudioFingerprint);
-        const existing = await library.getSnapshot(variant);
-        if (existing) {
+        for (const candidate of library.youtubeRecordingProjects(source.id)) {
           try {
-            const range = youTubeRecordingRange(
-              (await library.readProject(variant)).records,
-              videoId,
-            );
+            const range = youTubeRecordingRange(candidate.records, videoId);
+            survivor ??= candidate.projectId;
             if (range.canonicalAudioFingerprint === acquired.canonicalAudioFingerprint) {
-              projectId = variant;
-              snapshot = existing;
+              survivor = candidate.projectId;
+              if (survivor === variant) break;
             }
           } catch (error) {
             if (!(error instanceof LocalMediaCapabilityUnavailableError)) throw error;
           }
+        }
+        if (survivor) {
+          projectId = survivor;
+          snapshot = await library.getSnapshot(projectId);
         }
       }
       if (snapshot) {

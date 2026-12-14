@@ -511,13 +511,35 @@ export class ProjectLibrary {
     return structuredClone(entry.revision.payload.records.exportReceipts);
   }
 
+  projectCreationRevision(projectId: string) {
+    const first = this.#entries.get(projectId)?.revisions[0];
+    if (!first || first.revision.parentProjectRevisionId !== null)
+      throw new Error("Missing project origin");
+    return first.revision.projectRevisionId;
+  }
+
+  youtubeRecordingProjects(sourceId: string) {
+    const projects = [];
+    for (const [projectId, entry] of this.#entries) {
+      const records = entry.revision?.payload.records;
+      if (
+        entry.location === "active" &&
+        entry.status !== "damaged" &&
+        records?.projectRange.sourceId === sourceId
+      )
+        projects.push({ projectId, records: structuredClone(records) });
+    }
+    return projects;
+  }
+
   exportOwnerIsGone(projectId: string, revisionId: string | undefined, createdAt: string) {
     const entry = this.#entries.get(projectId);
     if (!entry || entry.trashRecord?.deleteSongRevision) return true;
     if (entry.status === "damaged") return false;
     const first = entry.revisions[0];
     return revisionId
-      ? !entry.revisions.some((r) => r.revision.projectRevisionId === revisionId)
+      ? first?.revision.parentProjectRevisionId === null &&
+          first.revision.projectRevisionId !== revisionId
       : !!first && Date.parse(first.revision.createdAt) > Date.parse(createdAt);
   }
 

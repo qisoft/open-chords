@@ -396,7 +396,7 @@ export class ProjectExports {
       journalPath = join(this.#journalRoot, `${id}.json`);
       // Persist recovery intent before target publication. A receipt failure can then be retried.
       const journalContent = canonicalSerialize({
-        ownerRevision: request.expectedProjectRevisionId,
+        ownerRevision: this.#options.library.projectCreationRevision(request.projectId),
         version: 1,
         libraryRoot: root,
         projectId: request.projectId,

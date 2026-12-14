@@ -1,6 +1,6 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { lstat, open, rm, rmdir } from "node:fs/promises";
+import { lstat, open, rename, rm, rmdir } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 
 import { readBoundedFile } from "./bounded-file.ts";
@@ -11,21 +11,22 @@ import type { StoredProjectPayload } from "./project-payload.ts";
 
 export function songReferences(
   stateRoot: string,
-  revisions: readonly { payload: StoredProjectPayload }[],
+  revisions: readonly { payload: StoredProjectPayload; revision: { reason: string } }[],
   catalog: ReadonlyMap<string, ProjectOwnedRecords["sources"][number]["locators"]>,
 ) {
   const audio = new Set<string>(),
     videos = new Set<string>(),
     files = new Map<string, string>(),
-    owned = new Set<string>(),
+    owned = new Map<string, string>(),
     allVideos = new Set<string>(),
     fingerprints = new Set<string>();
-  for (const { payload } of revisions) {
+  for (const { payload, revision } of revisions) {
     const range = payload.records.projectRange;
     const project = payload.envelope.payload;
     const info = project.extensions["openchords.youtube"];
     // Older YouTube imports were local WAV projects keyed by the video hash.
     const legacyVideo =
+      revision.reason === "created" &&
       info &&
       typeof info === "object" &&
       "videoId" in info &&
@@ -42,8 +43,7 @@ export function songReferences(
         if (source.id === range.sourceId) videos.add(source.identity.videoId);
       } else {
         fingerprints.add(source.identity.fingerprint);
-        if (source.id !== range.sourceId) continue;
-        if (legacyVideo) {
+        if (source.id === range.sourceId && legacyVideo) {
           for (const locator of source.locators) {
             if (
               locator.kind !== "local_file" ||
@@ -52,7 +52,7 @@ export function songReferences(
                 join(stateRoot, "imported-songs", basename(dirname(locator.path)), "recording.wav")
             )
               continue;
-            owned.add(locator.path);
+            owned.set(locator.path, source.identity.fingerprint);
             videos.add(legacyVideo);
             allVideos.add(legacyVideo);
           }
@@ -131,7 +131,7 @@ export async function removeSongFiles(
   stateRoot: string,
   projectId: string,
   files: Map<string, string>,
-  owned: Set<string>,
+  owned: Map<string, string>,
   shared: Set<string>,
 ) {
   for (const [path, fingerprint] of files) {
@@ -148,27 +148,28 @@ export async function removeSongFiles(
         continue;
       // Preserve evidence from the original import while copies still use it.
       if (shared.has(fingerprint)) {
-        if (owned.has(path)) {
-          let handle;
+        if (owned.get(path) === fingerprint) {
+          const temporary = marker + "." + randomUUID() + ".tmp";
           try {
-            handle = await open(marker, "wx", 0o600);
-          } catch (error) {
-            if (!(error instanceof Error && "code" in error && error.code === "EEXIST"))
-              throw error;
-          }
-          if (handle) {
+            const handle = await open(temporary, "wx", 0o600);
             try {
               await handle.writeFile(fingerprint);
               await handle.sync();
             } finally {
               await handle.close();
             }
+            await rename(temporary, marker);
             await syncDirectory(parent);
+          } finally {
+            await rm(temporary, { force: true });
           }
         }
         continue;
       }
-      if (!owned.has(path) && (await readBoundedFile(marker, 128)).toString() !== fingerprint)
+      if (
+        owned.get(path) !== fingerprint &&
+        (await readBoundedFile(marker, 128)).toString() !== fingerprint
+      )
         continue;
       await managedFile(stateRoot, ["imported-songs", folder], "recording.wav", fingerprint);
       await managedFile(

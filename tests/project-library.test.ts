@@ -3054,6 +3054,7 @@ it.each([true, false])(
     }
     const { projectRevisionId } = await library.createProject({ envelope, records });
     if (shared) {
+      writeFileSync(join(dirname(locator.path), ".managed-recording"), "sha");
       const copy = structuredClone(records);
       copy.sources[0]!.locators = [];
       await library.createProject({ envelope: envelopeForProject("project_copy"), records: copy });
@@ -3100,6 +3101,13 @@ it("preserves a user recording even when its path resembles a legacy import", as
     envelope: goldenEnvelope(),
     records,
   });
+  const videoId = "AAAAAAAAAAA";
+  const id = "project_youtube_" + createHash("sha256").update(videoId).digest("hex").slice(0, 32);
+  const envelope = envelopeForProject(id);
+  envelope.payload.extensions["openchords.youtube"] = { videoId, title: "Music" };
+  const restored = await library.restoreProjectRevision({ envelope, records });
+  await library.deleteSong(id, restored.projectRevisionId, id, async () => {});
+  expect(existsSync(join(dirname(locator.path), ".managed-recording"))).toBe(false);
   await library.deleteSong("project_golden", projectRevisionId, "project_golden", async () => {});
   expect(existsSync(locator.path)).toBe(true);
 });

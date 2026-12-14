@@ -258,6 +258,11 @@ it("requires confirmation bound to changed PCM, preserves the first project and 
     expect(mismatch.projectId).toBeUndefined();
     expect(mismatch.songMessage).toContain("different source");
     expect(start).toHaveBeenCalledTimes(3);
+    await options.media.deleteSong(first.projectId!, original.projectRevisionId, first.projectId!);
+    changeAudio(monoPcmWav([9, 8, 7, 6]));
+    const third = await openYouTubeSong({ ...options, media: fresh }, url);
+    expect(third.changedAudio).toMatch(/^sha256:/);
+    expect(third.projectId).toBeUndefined();
   } finally {
     await fresh.dispose();
     await close();
