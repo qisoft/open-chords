@@ -66,7 +66,7 @@ import {
   validateStoredPayload,
   type StoredProjectPayload,
 } from "./project-payload.ts";
-import { recordingKey, songReferences, removeSongFiles } from "./song-cleanup.ts";
+import { retireExportJournals, songReferences, removeSongFiles } from "./song-cleanup.ts";
 import { windowsLocalVolumeCommand } from "./windows-local-volume-command.ts";
 import {
   writeYouTubeSources,
@@ -1401,17 +1401,17 @@ export class ProjectLibrary {
       song.trashRecord.deleteSongRevision !== song.revision.revision.projectRevisionId
     )
       throw new Error("Invalid pending song deletion");
-    const { audio, videos, recordings, files } = songReferences(song.revisions);
+    const { audio, videos, files } = songReferences(song.revisions, this.#locatorCatalog);
     for (const [id, entry] of this.#entries) {
       if (id === projectId) continue;
       if (entry.status === "damaged") throw new Error("Cannot verify shared recordings");
-      const retained = songReferences(entry.revisions);
+      const retained = songReferences(entry.revisions, this.#locatorCatalog);
       for (const value of retained.audio) audio.delete(value);
       for (const value of retained.videos) videos.delete(value);
-      for (const value of retained.recordings) recordings.delete(value);
       for (const [path, fingerprint] of files)
         if (retained.fingerprints.has(fingerprint)) files.delete(path);
     }
+    await retireExportJournals(this.#stateRoot, this.#activeRoot, projectId);
     for (const id of audio) await removeAudio(id);
     await removeSongFiles(this.#stateRoot, projectId, files);
     const catalog = this.#youtubeCatalog.filter(
@@ -1420,13 +1420,11 @@ export class ProjectLibrary {
     if (catalog.length !== this.#youtubeCatalog.length)
       await writeYouTubeSources(this.#activeRoot, catalog);
     const parent = join(this.#activeRoot, "source-snapshots");
+    // Archive restore needs the original snapshot IDs for every version
+    // while the video is registered, even if the PCM has changed.
     for (const source of this.#acquiredCatalog) {
+      if (source.identity.kind !== "youtube" || !videos.has(source.identity.videoId)) continue;
       for (const snapshot of source.snapshots) {
-        if (
-          source.identity.kind !== "youtube" ||
-          !recordings.has(recordingKey(source.identity.videoId, snapshot))
-        )
-          continue;
         await assertManagedDirectory(this.#activeRoot, parent);
         const directory = join(parent, snapshot.id);
         await assertManagedDirectory(this.#activeRoot, directory);

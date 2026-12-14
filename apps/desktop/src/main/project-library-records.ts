@@ -144,6 +144,13 @@ export const ExportReceiptSchema = z.strictObject({
   profileVersion: z.string().min(1),
 });
 
+export const ExportJournalSchema = z.strictObject({
+  version: z.literal(1),
+  libraryRoot: z.string().min(1),
+  projectId: StableIdSchema,
+  receipt: ExportReceiptSchema,
+});
+
 export const ProjectOwnedRecordsSchema = z
   .strictObject({
     analysisManifests: z.array(

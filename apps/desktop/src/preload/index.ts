@@ -401,7 +401,8 @@ const api: OpenChordsDesktopApi = {
         (candidate): candidate is ProjectListResponse => candidate.type === "project.list",
         "Unexpected song deletion response",
       );
-      if (response.type === "project.list") eventStream.forget(input.projectId);
+      if (response.type === "project.list" || response.code === "project_not_found")
+        eventStream.forget(input.projectId);
       return response;
     },
     list: listProjects,

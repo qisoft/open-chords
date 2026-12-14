@@ -392,10 +392,27 @@ export class DesktopCommandGateway {
           throw new Error("Song deletion unavailable");
         const operation = () =>
           remove(command.projectId, command.expectedProjectRevisionId, command.confirmedProjectId);
-        if (this.#youtube) await this.#youtube.withSongDeletion(operation);
-        else await operation();
+        const guarded = () =>
+          this.#exports ? this.#exports.withSongDeletion(operation) : operation();
+        if (this.#youtube) await this.#youtube.withSongDeletion(guarded);
+        else await guarded();
         return this.#listProjects(command);
       } catch {
+        if (
+          !this.#authority
+            .listProjects()
+            .some((entry) => entry.projectId === command.projectId && entry.status === "active")
+        ) {
+          return {
+            action: "none",
+            response: errorResponse(
+              "project_not_found",
+              "Song removed. Reopen the library to retry any unfinished cleanup.",
+              false,
+              command,
+            ),
+          };
+        }
         return {
           action: "none",
           response: errorResponse(

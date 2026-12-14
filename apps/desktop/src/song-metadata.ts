@@ -19,8 +19,9 @@ function cleanTitle(raw: string) {
 export function songCredits(title: string, uploader: string) {
   const cleaned = cleanTitle(title.slice(0, 500));
   const parts = cleaned.match(/^(.+?)\s+[-–—]\s+(.+)$/u);
-  const channel = uploader.replace(/\s+-\s+Topic$/iu, "").trim();
-  const topic = channel !== uploader.trim();
+  const boundedUploader = uploader.slice(0, 500);
+  const channel = boundedUploader.replace(/\s+-\s+Topic$/iu, "").trim();
+  const topic = channel !== boundedUploader.trim();
   const normalize = (text: string) => text.normalize().toLowerCase();
   if (parts?.[1] && parts[2]) {
     const first = parts[1].trim(),

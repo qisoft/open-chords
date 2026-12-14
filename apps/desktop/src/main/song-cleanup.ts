@@ -1,23 +1,20 @@
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
-import { lstat, open, rm, rmdir } from "node:fs/promises";
+import { lstat, open, readdir, rm, rmdir } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 
+import { readBoundedFile } from "./bounded-file.ts";
 import { syncDirectory } from "./filesystem-durability.ts";
 import { offlineMediaEntryId } from "./offline-media-cache.ts";
+import { ExportJournalSchema, type ProjectOwnedRecords } from "./project-library-records.ts";
 import type { StoredProjectPayload } from "./project-payload.ts";
 
-export function recordingKey(
-  videoId: string,
-  snapshot: { canonicalAudioFingerprint: string; durationSamples: number },
+export function songReferences(
+  revisions: readonly { payload: StoredProjectPayload }[],
+  catalog: ReadonlyMap<string, ProjectOwnedRecords["sources"][number]["locators"]>,
 ) {
-  return JSON.stringify([videoId, snapshot.canonicalAudioFingerprint, snapshot.durationSamples]);
-}
-
-export function songReferences(revisions: readonly { payload: StoredProjectPayload }[]) {
   const audio = new Set<string>(),
     videos = new Set<string>(),
-    recordings = new Set<string>(),
     files = new Map<string, string>(),
     fingerprints = new Set<string>();
   for (const { payload } of revisions) {
@@ -40,13 +37,12 @@ export function songReferences(revisions: readonly { payload: StoredProjectPaylo
       if (source.identity.kind === "youtube") videos.add(source.identity.videoId);
       else {
         fingerprints.add(source.identity.fingerprint);
-        if (legacyVideo && source.id === range.sourceId)
-          for (const locator of source.locators)
-            if (locator.kind === "local_file") files.set(locator.path, source.identity.fingerprint);
+        // A project copy may have no locators of its own. The catalog retains
+        // the managed WAV path until the last reference to the source disappears.
+        for (const locator of [...source.locators, ...(catalog.get(source.id) ?? [])])
+          if (locator.kind === "local_file") files.set(locator.path, source.identity.fingerprint);
       }
       for (const snapshot of source.snapshots) {
-        const videoId = source.identity.kind === "youtube" ? source.identity.videoId : legacyVideo;
-        if (videoId) recordings.add(recordingKey(videoId, snapshot));
         if (source.id === range.sourceId)
           audio.add(
             offlineMediaEntryId({
@@ -59,7 +55,7 @@ export function songReferences(revisions: readonly { payload: StoredProjectPaylo
       }
     }
   }
-  return { audio, videos, recordings, files, fingerprints };
+  return { audio, videos, files, fingerprints };
 }
 
 async function managedFile(root: string, folders: string[], name: string, expectedHash?: string) {
@@ -126,4 +122,40 @@ export async function removeSongFiles(
     await managedFile(stateRoot, ["imported-songs", folder], "recording.wav", fingerprint);
   }
   await managedFile(stateRoot, ["song-analysis", projectId, "analysis-jobs"], "state.json");
+}
+
+export async function retireExportJournals(
+  stateRoot: string,
+  libraryRoot: string,
+  projectId: string,
+) {
+  const root = join(stateRoot, "export-pending");
+  try {
+    if (!(await lstat(root)).isDirectory()) throw new Error("Invalid export recovery directory");
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return;
+    throw error;
+  }
+  for (const name of await readdir(root)) {
+    if (!/^export_[a-f0-9]{32}\.json$/.test(name)) continue;
+    const path = join(root, name);
+    const bytes = await readBoundedFile(path, 64 * 1024);
+    let raw: unknown;
+    try {
+      raw = JSON.parse(bytes.toString("utf8"));
+    } catch {
+      continue;
+    }
+    const parsed = ExportJournalSchema.safeParse(raw);
+    if (!parsed.success) continue;
+    const journal = parsed.data;
+    if (
+      journal.projectId === projectId &&
+      journal.libraryRoot === libraryRoot &&
+      name === journal.receipt.id + ".json"
+    ) {
+      await rm(path);
+      await syncDirectory(root);
+    }
+  }
 }

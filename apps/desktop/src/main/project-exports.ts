@@ -28,7 +28,7 @@ import {
   writePortableProjectArchive,
 } from "./project-archive-format.ts";
 import { ARCHIVE_ZIP_LIMITS } from "./project-archive-zip.ts";
-import { ExportReceiptSchema } from "./project-library-records.ts";
+import { ExportJournalSchema, ExportReceiptSchema } from "./project-library-records.ts";
 import type { ProjectLibrary } from "./project-library.ts";
 
 export type ExportFormat = "open_chords_json" | "chordpro" | "lrc" | "pdf" | "project_archive";
@@ -55,12 +55,6 @@ const revisionRequest = {
 const snapshotRequestSchema = JsonExportOptionsSchema.extend(revisionRequest);
 const lrcRequestSchema = z.strictObject(revisionRequest);
 const archiveRequestSchema = z.strictObject({ ...revisionRequest, includeMedia: z.boolean() });
-const journalSchema = z.strictObject({
-  version: z.literal(1),
-  libraryRoot: z.string().min(1),
-  projectId: StableIdSchema,
-  receipt: ExportReceiptSchema,
-});
 type Options = {
   library: ProjectLibrary;
   media?: Pick<LocalMediaService, "readVerifiedProjectRange">;
@@ -140,6 +134,23 @@ export class ProjectExports {
   }
   receipts(projectId: string) {
     return this.#options.library.listExportReceipts(projectId);
+  }
+
+  async withSongDeletion(remove: () => Promise<void>) {
+    if (this.busy) throw new Error("Export is running");
+    this.#recovering = true;
+    try {
+      await remove();
+    } finally {
+      try {
+        if (this.#pendingRecovery)
+          this.#pendingRecovery = (await readdir(this.#journalRoot)).length;
+      } catch (error) {
+        if (missing(error)) this.#pendingRecovery = 0;
+      } finally {
+        this.#recovering = false;
+      }
+    }
   }
 
   async #performAction(action: ExportAction) {
@@ -459,7 +470,7 @@ export class ProjectExports {
       try {
         if (!/^export_[a-f0-9]{32}\.json$/.test(name))
           throw new Error("Invalid export recovery record");
-        const journal = journalSchema.parse(
+        const journal = ExportJournalSchema.parse(
           JSON.parse((await readBoundedFile(path, 64 * 1024)).toString("utf8")),
         );
         const format = journal.receipt.format;
