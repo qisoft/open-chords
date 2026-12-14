@@ -14,6 +14,7 @@ import { monoPcmWav } from "@open-chords/testkit/media";
 import { _electron as electron, expect, test, type Locator } from "@playwright/test";
 
 import { LocalMediaService } from "../../apps/desktop/src/main/local-media.ts";
+import { openOfflineMediaCache } from "../../apps/desktop/src/main/offline-media-cache.ts";
 import { openProjectLibrary } from "../../apps/desktop/src/main/project-library.ts";
 import { goldenRecords } from "../support/editor-fixture.ts";
 import {
@@ -1716,3 +1717,172 @@ test("alignment packs disclose exact EN/RU sizes and share Offline Mode without 
     await rm(userDataDirectory, { recursive: true, force: true });
   }
 });
+
+test("library filters artists and permanently removes only the last copy of shared audio", async () => {
+  const stateRoot = await realpath(await mkdtemp(join(tmpdir(), "oc-artists-")));
+  const library = await openProjectLibrary({ stateRoot });
+  const cache = await openOfflineMediaCache({ stateRoot });
+  const records = goldenRecords();
+  const snapshot = records.sources[0]!.snapshots[0]!;
+  await cache.store({
+    range: {
+      ...records.projectRange,
+      sampleRate: 48000,
+      canonicalAudioFingerprint: snapshot.canonicalAudioFingerprint,
+      sourceSnapshotId: snapshot.id,
+    },
+    bytes: Buffer.alloc(96000),
+    verification: "archive_attested",
+    archiveManifestHash: snapshot.byteFingerprint,
+  });
+  const fixture = readFileSync(
+    join(repositoryRoot, "packages/testkit/contracts/v1/valid/project-envelope.json"),
+    "utf8",
+  );
+  for (const [index, title] of [
+    "Blur - Song 2",
+    "blur – Beetlebum",
+    "Bowie — Heroes",
+    "Karma",
+    "Bowie — Heroes",
+  ].entries()) {
+    const envelope = ProjectEnvelopeSchema.parse(
+      JSON.parse(fixture.replaceAll("project_golden", "project_artist_" + index)),
+    );
+    envelope.payload.extensions["openchords.youtube"] = {
+      title,
+      uploader: title === "Karma" ? "Radiohead - Topic" : "Video archive",
+    };
+    await library.createProject({ envelope, records });
+  }
+  const application = await launch(stateRoot);
+  try {
+    const page = await application.firstWindow();
+    const rows = page.locator(".song-entry");
+    await expect(rows).toHaveCount(5);
+    const button = (name: string) => page.getByRole("button", { name, exact: true });
+    await button("B").click();
+    await expect(rows).toHaveCount(4);
+    await button("Blur").click();
+    await expect(rows).toHaveCount(2);
+    await button("All artists").click();
+    await button("All").click();
+    const search = page.getByRole("searchbox");
+    await search.fill("RADIOHEAD");
+    await expect(rows).toHaveText(/Karma/);
+    await search.fill("heroes");
+    await expect(rows).toHaveCount(2);
+    await expect(rows.first()).toContainText("#artist_2");
+    await expect(rows.last()).toContainText("#artist_4");
+    await button("Delete Bowie — Heroes #artist_2").click();
+    await expect(page.getByRole("dialog")).toContainText("#artist_2");
+    await button("Cancel").click();
+    await expect(rows).toHaveCount(2);
+    await search.fill("");
+    for (let remaining = 4; remaining >= 0; remaining--) {
+      await page.locator(".delete-song").first().click();
+      await button("Delete permanently").click();
+      await expect(rows).toHaveCount(remaining);
+      expect(await cache.list()).toHaveLength(remaining ? 1 : 0);
+    }
+    await expect(page.getByText("Add your first song")).toBeVisible();
+    expect((await openProjectLibrary({ stateRoot })).listProjects()).toEqual([]);
+  } finally {
+    await application.close();
+    await rm(stateRoot, { recursive: true, force: true });
+  }
+});
+
+for (const existing of [false, true]) {
+  test(
+    "library refresh searches for lyrics " +
+      (existing ? "without overwriting saved lyrics" : "when missing"),
+    async () => {
+      const stateRoot = await realpath(await mkdtemp(join(tmpdir(), "oc-refresh-")));
+      const library = await openProjectLibrary({ stateRoot });
+      const envelope = ProjectEnvelopeSchema.parse(
+        JSON.parse(
+          readFileSync(
+            join(repositoryRoot, "packages/testkit/contracts/v1/valid/project-envelope.json"),
+            "utf8",
+          ),
+        ),
+      );
+      envelope.payload.extensions["openchords.youtube"] = {
+        videoId: "AAAAAAAAAAA",
+        title: "Artist - Song (Official Video)",
+        uploader: "Music",
+      };
+      if (!existing) {
+        delete envelope.payload.activeView!.lyricsDocumentId;
+        delete envelope.payload.activeView!.lyricsAlignmentId;
+        envelope.payload.lyricsDocuments = [];
+        envelope.payload.lyricsAlignments = [];
+      }
+      await library.createProject({ envelope, records: goldenRecords() });
+      const application = await launch(stateRoot);
+      try {
+        const page = await application.firstWindow();
+        await application.evaluate(({ ipcMain }, channels) => {
+          ipcMain.removeHandler(channels.youtubePerform);
+          ipcMain.handle(channels.youtubePerform, (_, { action, ...rest }) => ({
+            ...rest,
+            type: "youtube.result",
+            projectId: action.projectId,
+            offline: false,
+            acquisitionJobs: [],
+            sources: [],
+            player: null,
+            songMessage: "Could not update chords.",
+          }));
+          ipcMain.removeHandler(channels.lyricsPerform);
+          ipcMain.handle(channels.lyricsPerform, (_, { action, ...rest }) => ({
+            ...rest,
+            type: "lyrics.result",
+            offline: false,
+            ...(action.type === "select" &&
+            action.projectId === "project_golden" &&
+            action.candidateId === "candidate_" + "a".repeat(32)
+              ? { projectRevisionId: action.expectedProjectRevisionId }
+              : {}),
+            ...(action.type === "search"
+              ? {
+                  candidates: [
+                    {
+                      id: "candidate_" + "a".repeat(32),
+                      label: action.provider + " " + action.query,
+                      provider: "lrclib",
+                      language: "und",
+                      timingKind: "line",
+                    },
+                  ],
+                }
+              : {}),
+          }));
+        }, DESKTOP_IPC_CHANNELS);
+        await page.locator(".analyze-again").click();
+        const dialog = page.getByRole("dialog", { name: "Choose lyrics" });
+        await expect(dialog.getByText(/lrclib Artist Song/)).toBeVisible();
+        if (existing) {
+          await dialog.getByLabel("Track and artist").fill("Updated");
+          await dialog.getByRole("button", { name: "Search LRCLIB" }).click();
+          await expect(dialog.getByText(/lrclib Updated/)).toBeVisible();
+          await dialog.getByRole("button", { name: "Skip" }).click();
+        } else {
+          await dialog.getByRole("button", { name: /lrclib Artist Song/ }).click();
+        }
+        await expect(dialog).toBeHidden();
+        await expect(page.getByText("Could not update chords.", { exact: true })).toBeVisible();
+        const saved = await page.evaluate(() =>
+          window.openChords!.project.getSnapshot("project_golden"),
+        );
+        expect(saved.type === "project.snapshot" && saved.project.lyricsDocuments).toEqual(
+          envelope.payload.lyricsDocuments,
+        );
+      } finally {
+        await application.close();
+        await rm(stateRoot, { recursive: true, force: true });
+      }
+    },
+  );
+}

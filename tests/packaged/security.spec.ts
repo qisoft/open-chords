@@ -415,6 +415,7 @@ test("shell exposes only named capabilities and manifest assets", { tag: "@smoke
         "changeEditHistory",
         "changePractice",
         "commitEditTransaction",
+        "deleteSong",
         "getSnapshot",
         "list",
         "subscribe",

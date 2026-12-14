@@ -81,6 +81,16 @@ export class YouTubeService {
     this.#unsubscribe();
   }
 
+  async withSongDeletion(remove: () => Promise<void>) {
+    if (this.#closed || this.#suspended || this.#busy) throw new Error("Song service unavailable");
+    this.#busy = true;
+    try {
+      await remove();
+    } finally {
+      this.#busy = false;
+    }
+  }
+
   async perform(raw: YouTubeAction) {
     const action = YouTubeActionSchema.parse(raw);
     const { network, metadata, library, player } = this.#options;

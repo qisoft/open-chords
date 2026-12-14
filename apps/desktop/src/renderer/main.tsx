@@ -1,3 +1,4 @@
+import type { ProjectSnapshotResponse } from "@open-chords/contracts";
 import { ArrowLeft, ChevronDown, Settings2 } from "lucide-react";
 import { StrictMode, useRef, useState, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
@@ -13,6 +14,7 @@ import { ManualUpdates } from "./manual-updates.tsx";
 import { ModelPacks } from "./model-packs.tsx";
 import { ProjectRecovery } from "./project-recovery.tsx";
 import { SongLibrary } from "./song-library.tsx";
+import { SongLyrics } from "./song-lyrics.tsx";
 import { EmptyWorkspace, ProjectWorkspace } from "./workspace.tsx";
 import { YouTubeSource } from "./youtube-source.tsx";
 
@@ -34,6 +36,7 @@ function App() {
   const choosingLocal = useRef(false);
   const localEpoch = useRef(0);
   const [error, setError] = useState<string | null>(null);
+  const [libraryFilter, setLibraryFilter] = useState({ query: "", letter: "", artist: "" });
   const [page, setPage] = useState<"library" | "add" | "player">("library");
   const [analyzing, setAnalyzing] = useState(false);
   const draftOpen = useRef(false);
@@ -57,19 +60,37 @@ function App() {
   };
   const archiveImport = useArchiveImport(api, openSong);
   const analysisEpoch = useRef(0);
-  const analyze = async (id: string) => {
+  const [lyricsRefresh, setLyricsRefresh] = useState<{
+    snapshot: ProjectSnapshotResponse;
+    message: string | undefined;
+    title: string;
+  }>();
+  const analyze = async (id: string, refresh?: { title: string }) => {
     if (!api || analyzing || draftOpen.current) return;
     const epoch = ++analysisEpoch.current;
     setAnalyzing(true);
     try {
-      const response = await api.youtube.perform({ type: "analyze_song", projectId: id });
+      const response = await api.youtube
+        .perform({ type: "analyze_song", projectId: id })
+        .catch(() => undefined);
       if (epoch !== analysisEpoch.current) return;
-      await openSong(
-        id,
-        response.type === "youtube.result" ? response.songMessage : "Audio analysis failed.",
-      );
-    } catch {
-      if (epoch === analysisEpoch.current) await openSong(id, "Audio analysis failed.");
+      const message =
+        response?.type === "youtube.result" ? response.songMessage : "Audio analysis failed.";
+      if (refresh && !(response?.type === "youtube.result" && response.offline)) {
+        // Analysis may have published a new revision. Bind the choice to that revision.
+        const snapshot = await api.project.getSnapshot(id).catch(() => undefined);
+        if (epoch !== analysisEpoch.current) return;
+        if (
+          snapshot?.type === "project.snapshot" &&
+          snapshot.project.id === id &&
+          snapshot.project.activeView &&
+          snapshot.compatibility !== "read_only"
+        ) {
+          setLyricsRefresh({ snapshot, message, title: refresh.title });
+          return;
+        }
+      }
+      await openSong(id, message);
     } finally {
       if (epoch === analysisEpoch.current) setAnalyzing(false);
     }
@@ -166,12 +187,26 @@ function App() {
         }}
       />
     );
+  if (lyricsRefresh)
+    return (
+      <SongLyrics
+        api={api}
+        snapshot={lyricsRefresh.snapshot}
+        libraryTitle={lyricsRefresh.title}
+        onDone={() => {
+          setLyricsRefresh(undefined);
+          void openSong(lyricsRefresh.snapshot.project.id, lyricsRefresh.message);
+        }}
+      />
+    );
   if (page === "library")
     return (
       <SongLibrary
+        filter={libraryFilter}
+        setFilter={setLibraryFilter}
         api={api}
         open={(id) => void openSong(id)}
-        analyze={(id) => void analyze(id)}
+        refresh={(id, title) => void analyze(id, { title })}
         add={() => setPage("add")}
         tools={tools}
       />

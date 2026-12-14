@@ -114,3 +114,15 @@ describe("ProjectEventStream", () => {
     expect(refresh).toHaveBeenCalledTimes(1);
   });
 });
+
+it("forgets deleted projects even when an old gap refresh is in flight", async () => {
+  const pending = Promise.withResolvers<{ eventSequence: number }>();
+  const stream = new ProjectEventStream(() => pending.promise);
+  stream.synchronize("project_fixture", 6);
+  const old = stream.accept(event(9));
+  stream.forget("project_fixture");
+  stream.synchronize("project_fixture", 1);
+  pending.resolve({ eventSequence: 9 });
+  expect(await old).toEqual({ kind: "ignored" });
+  expect(await stream.accept(event(2))).toMatchObject({ kind: "event" });
+});

@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import {
   AnalysisManifestSchema,
   canonicalAnalysisManifestContent,
+  canonicalSerialize,
   StableIdSchema,
 } from "@open-chords/domain";
 import { z } from "zod";
@@ -103,6 +104,11 @@ export const SourceMetadataObservationSchema = z.strictObject({
   title: z.string().min(1).optional(),
   uploader: z.string().min(1).optional(),
 });
+
+export const acquiredSnapshotId = (value: z.infer<typeof SourceSnapshotSchema>) => {
+  const { id: _id, ...content } = value;
+  return `snapshot_${createHash("sha256").update(canonicalSerialize(content)).digest("hex")}`;
+};
 
 export const SourceRecordSchema = z.strictObject({
   id: StableIdSchema,

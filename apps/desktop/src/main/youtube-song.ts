@@ -80,6 +80,22 @@ export async function openYouTubeSong(
   const { library, media, signal } = options;
   let projectId = options.restoreProjectId ?? projectKey(videoId);
   let snapshot = await library.getSnapshot(projectId);
+  const survivors =
+    !snapshot && !options.restoreProjectId
+      ? library.youtubeRecordingProjects(videoId).flatMap((candidate) => {
+          try {
+            return [
+              {
+                projectId: candidate.projectId,
+                range: youTubeRecordingRange(candidate.records, videoId),
+              },
+            ];
+          } catch (error) {
+            if (!(error instanceof LocalMediaCapabilityUnavailableError)) throw error;
+            return [];
+          }
+        })
+      : [];
   let available = false;
   signal.throwIfAborted();
   if (options.restoreProjectId && !snapshot)
@@ -97,6 +113,15 @@ export async function openYouTubeSong(
         songMessage:
           "This project belongs to a different source. Open it from the Library to check or relink the recording.",
       };
+    }
+  }
+  if (survivors.length === 1) {
+    const id = survivors[0]!.projectId;
+    available =
+      (await media.connectYouTubeRecording(id, videoId, false, undefined, signal)) === "ready";
+    if (available) {
+      projectId = id;
+      snapshot = await library.getSnapshot(id);
     }
   }
   if (!available) {
@@ -139,6 +164,20 @@ export async function openYouTubeSong(
       )
         throw new Error("Unverified YouTube recording");
       signal.throwIfAborted();
+      if (!snapshot) {
+        // A changed recording can outlive the original project. Prefer its
+        // exact binding, otherwise use a survivor for the confirmation below.
+        const variant = projectKey(videoId + ":" + acquired.canonicalAudioFingerprint);
+        const exact = survivors.filter(
+          ({ range }) => range.canonicalAudioFingerprint === acquired.canonicalAudioFingerprint,
+        );
+        const survivor =
+          exact.find((item) => item.projectId === variant) ?? exact[0] ?? survivors[0];
+        if (survivor) {
+          projectId = survivor.projectId;
+          snapshot = await library.getSnapshot(projectId);
+        }
+      }
       if (snapshot) {
         const previous = youTubeRecordingRange(
           (await library.readProject(projectId)).records,

@@ -7,6 +7,7 @@
     "types": ["vite/client"]
   },
   "include": [
+    "apps/desktop/src/song-metadata.ts",
     "apps/desktop/src/renderer/**/*.ts",
     "apps/desktop/src/renderer/**/*.tsx",
     "vite.renderer.config.ts"

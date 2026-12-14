@@ -8,6 +8,7 @@ import {
   writeFile,
   chmod,
   readdir,
+  rename,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -119,45 +120,92 @@ it("publishes the captured view after later edits and retains a matching Receipt
   }
 });
 
-it("retains full output and recovers its Receipt after a Library publication failure", async () => {
-  const root = await realpath(await mkdtemp(join(tmpdir(), "oc-export-recovery-")));
-  try {
-    let fail = false;
-    const stateRoot = join(root, "state");
-    const library = await openProjectLibrary({
-      stateRoot,
-      faultInjector: (point) => {
-        if (fail && point === "before_head_replace")
-          throw new Error("simulated durable-write interruption");
-      },
-    });
-    await library.createProject({ envelope: envelope(), records: goldenRecords() });
-    const service = await openProjectExports({
-      library,
-      stateRoot,
-      pickTarget: async () => join(root, "export.json"),
-    });
-    fail = true;
-    expect(
-      (
-        await service.saveJson({
-          projectId: "project_golden",
-          expectedProjectRevisionId: (await library.getSnapshot("project_golden"))!
-            .projectRevisionId,
-          presentation: "current",
-        })
-      ).state,
-    ).toBe("receipt_pending");
-    expect(JSON.parse(await readFile(join(root, "export.json"), "utf8")).format).toBe(
-      "open-chords/json-snapshot",
-    );
-    const reopened = await openProjectLibrary({ stateRoot });
-    await openProjectExports({ library: reopened, stateRoot, pickTarget: async () => null });
-    expect(reopened.listExportReceipts("project_golden")).toHaveLength(1);
-  } finally {
-    await rm(root, { recursive: true, force: true });
-  }
-});
+it.each([true, false, "interrupted", "offline", "replaced"] as const)(
+  "retains full output after a receipt failure and respects deletion (deleted=%s)",
+  async (deleted) => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), "oc-export-recovery-")));
+    try {
+      const destination = join(root, "destination");
+      await mkdir(destination);
+      const target = join(destination, "export.json");
+      let fail = false;
+      const stateRoot = join(root, "state");
+      const library = await openProjectLibrary({
+        stateRoot,
+        faultInjector: (point) => {
+          if (deleted === "interrupted" && point === "before_trash_parent_sync")
+            throw new Error("interrupted");
+          if (fail && point === "before_head_replace")
+            throw new Error("simulated durable-write interruption");
+        },
+      });
+      await library.createProject({ envelope: envelope(), records: goldenRecords() });
+      const service = await openProjectExports({
+        library,
+        stateRoot,
+        pickTarget: async () => target,
+      });
+      fail = true;
+      expect(
+        (
+          await service.saveJson({
+            projectId: "project_golden",
+            expectedProjectRevisionId: (await library.getSnapshot("project_golden"))!
+              .projectRevisionId,
+            presentation: "current",
+          })
+        ).state,
+      ).toBe("receipt_pending");
+      expect(JSON.parse(await readFile(target, "utf8")).format).toBe("open-chords/json-snapshot");
+      const journalRoot = join(stateRoot, "export-pending");
+      const [journal] = await readdir(journalRoot);
+      const temp = join(destination, "." + journal!.slice(0, -5) + ".tmp");
+      if (deleted === "offline" || deleted === "replaced") {
+        await rename(target, temp);
+        await mkdir(target);
+        if (deleted === "offline") await rename(destination, join(root, "away"));
+      }
+      if (deleted) {
+        fail = false;
+        const before = await library.readProject("project_golden");
+        const removal = service.withSongDeletion(() =>
+          library.deleteSong(
+            "project_golden",
+            before.projectRevisionId,
+            "project_golden",
+            async () => {},
+          ),
+        );
+        if (deleted === "interrupted") {
+          const outcome = await Promise.allSettled([removal]);
+          if (outcome[0].status !== "rejected") throw new Error("Expected failed sync");
+        } else {
+          await removal;
+          await library.createProject({ envelope: envelope(), records: goldenRecords() });
+        }
+      }
+      expect(service.pendingRecovery).toBe(deleted && deleted !== "interrupted" ? 0 : 1);
+      expect(await readdir(join(stateRoot, "export-pending"))).toHaveLength(
+        deleted === true || deleted === "replaced" ? 0 : 1,
+      );
+      if (deleted === "offline") await rename(join(root, "away"), destination);
+      const replacement = deleted === "offline" || deleted === "replaced";
+      expect(
+        replacement ? await readdir(target) : JSON.parse(await readFile(target, "utf8")).format,
+      ).toEqual(replacement ? [] : "open-chords/json-snapshot");
+      const reopened = await openProjectLibrary({ stateRoot });
+      await openProjectExports({ library: reopened, stateRoot, pickTarget: async () => null });
+      expect(await readdir(journalRoot)).toEqual([]);
+      expect(await readdir(destination)).toEqual(["export.json"]);
+      expect(reopened.listProjects()).toHaveLength(deleted === "interrupted" ? 0 : 1);
+      expect(
+        reopened.listProjects().flatMap(({ projectId }) => reopened.listExportReceipts(projectId)),
+      ).toHaveLength(deleted ? 0 : 1);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+);
 
 it("cancels without a Receipt and refuses a directory target without replacing it", async () => {
   const root = await realpath(await mkdtemp(join(tmpdir(), "oc-export-cancel-")));

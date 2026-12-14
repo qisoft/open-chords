@@ -20,6 +20,7 @@ const libraryNames = [
   "source-catalog.backup.json",
   "youtube-sources.json",
   "source-snapshots",
+  "deferred-media",
 ];
 const categories = {
   projects: {

@@ -258,6 +258,11 @@ it("requires confirmation bound to changed PCM, preserves the first project and 
     expect(mismatch.projectId).toBeUndefined();
     expect(mismatch.songMessage).toContain("different source");
     expect(start).toHaveBeenCalledTimes(3);
+    await options.media.deleteSong(first.projectId!, original.projectRevisionId, first.projectId!);
+    changeAudio(monoPcmWav([9, 8, 7, 6]));
+    const third = await openYouTubeSong(options, url);
+    expect(third.changedAudio).toMatch(/^sha256:/);
+    expect(third.projectId).toBeUndefined();
   } finally {
     await fresh.dispose();
     await close();
@@ -700,4 +705,190 @@ it("retains the selected project across canonical URL variants only", () => {
   expect(sameYouTubeVideo(url, youTubeWatchUrl("BBBBBBBBBBB"))).toBe(false);
   expect(sameYouTubeVideo(url, youTubeWatchUrl(videoId) + "&v=BBBBBBBBBBB")).toBe(false);
   expect(sameYouTubeVideo(url, "https://example.com/watch?v=" + videoId)).toBe(false);
+});
+
+it("deletes saved YouTube metadata, recording and playback only after confirming the current song", async () => {
+  const { options, offlineCache, close } = await fixture();
+  const { library, media, stateRoot } = options;
+  try {
+    const { projectId } = await openYouTubeSong({ ...options, saveOffline: true }, url);
+    if (!projectId) throw new Error("Missing project");
+    const { projectRevisionId } = await library.readProject(projectId);
+    expect(library.songSummary(projectId)).toMatchObject({ title: "Song", artist: "Artist" });
+    const playback = await media.openPlayback({ generationId: "generation_fixture", projectId });
+    if (playback.kind !== "ready") throw new Error("Missing playback");
+    await expect(media.deleteSong(projectId, projectRevisionId, "another")).rejects.toThrow(
+      /confirmation/,
+    );
+    await expect(media.deleteSong(projectId, "stale", projectId)).rejects.toThrow(/stale/);
+    expect(await offlineCache.list()).toHaveLength(1);
+    await media.deleteSong(projectId, projectRevisionId, projectId);
+    await expect(
+      media.readPlaybackRange({ capabilityId: playback.capabilityId, startByte: 0 }),
+    ).rejects.toThrow(/unavailable/);
+    expect(await offlineCache.list()).toEqual([]);
+    const reopened = await openProjectLibrary({ stateRoot });
+    expect(reopened.listProjects()).toEqual([]);
+    expect(await reopened.listYouTubeSources()).toEqual([]);
+    expect(await readdir(join(reopened.activeRoot, "source-snapshots"))).toEqual([]);
+  } finally {
+    await close();
+  }
+});
+
+it.each(["same", "changed", "declined", "reacquired"])(
+  "restores archives after deletion and a second acquisition (%s)",
+  async (variant) => {
+    const { options, createMedia, offlineCache, close, changeAudio } = await fixture();
+    const fresh = createMedia();
+    try {
+      const { projectId } = await openYouTubeSong(options, url);
+      const original = await options.library.readProject(projectId!);
+      const path = join(options.stateRoot, "backup.ocarchive");
+      const { document } = archivedProjectFor(original);
+      await writeFile(path, writePortableProjectArchive({ document }).archive);
+      if (variant === "changed" || variant === "declined") changeAudio();
+      const response = await openYouTubeSong({ ...options, media: fresh }, url);
+      if (variant === "changed") {
+        await openYouTubeSong(
+          { ...options, media: fresh, confirmChangedAudio: response.changedAudio },
+          url,
+        );
+      }
+      expect(options.library.listProjects()).toHaveLength(variant === "changed" ? 2 : 1);
+      expect(await readdir(join(options.library.activeRoot, "source-snapshots"))).toHaveLength(
+        variant === "changed" ? 3 : 2,
+      );
+      await options.media.deleteSong(projectId!, original.projectRevisionId, projectId!);
+      expect(await options.library.listYouTubeSources()).toHaveLength(
+        variant === "changed" ? 1 : 0,
+      );
+      if (variant === "changed" || variant === "reacquired") {
+        const survivor = options.library.listProjects()[0]?.projectId;
+        const again = createMedia();
+        try {
+          const opened = await openYouTubeSong({ ...options, media: again }, url);
+          if (survivor && opened.projectId !== survivor)
+            throw new Error("Did not reopen surviving recording");
+        } finally {
+          await again.dispose();
+        }
+      }
+      expect(options.library.listProjects()).toHaveLength(
+        variant === "changed" || variant === "reacquired" ? 1 : 0,
+      );
+      const imports = new ProjectArchiveImports({
+        library: options.library,
+        cache: offlineCache,
+        pickArchive: async () => path,
+      });
+      expect(await imports.importArchive({ adoptOfflineMedia: false })).toMatchObject({
+        state: "imported",
+      });
+    } finally {
+      await fresh.dispose();
+      await close();
+    }
+  },
+);
+
+it("keeps independently registered secondary videos when deleting an imported archive", async () => {
+  const { options, offlineCache, close } = await fixture();
+  const { library, media } = options;
+  try {
+    const { projectId } = await openYouTubeSong(options, url);
+    const original = await library.readProject(projectId!);
+    const { document } = archivedProjectFor(original);
+    const secondary = await library.observeYouTubeSource("BBBBBBBBBBB", {
+      id: "metadata_other",
+      observedAt: "2026-09-09T10:00:00Z",
+      provider: "youtube",
+      title: "Other",
+    });
+    document.records.sources.push(secondary);
+    const path = join(options.stateRoot, "backup.ocarchive");
+    await writeFile(path, writePortableProjectArchive({ document }).archive);
+    await media.deleteSong(projectId!, original.projectRevisionId, projectId!);
+    const imports = new ProjectArchiveImports({
+      library,
+      cache: offlineCache,
+      pickArchive: async () => path,
+    });
+    expect(await imports.importArchive({ adoptOfflineMedia: false })).toMatchObject({
+      state: "imported",
+    });
+    const id = library.listProjects()[0]!.projectId;
+    await media.deleteSong(id, (await library.readProject(id)).projectRevisionId, id);
+    expect(await library.listYouTubeSources()).toEqual([secondary]);
+  } finally {
+    await close();
+  }
+});
+
+it("restores archive-attested audio after deleting and reacquiring a different recording", async () => {
+  const { options, offlineCache, changeAudio, createMedia, close } = await fixture();
+  const fresh = createMedia();
+  const { library, media, stateRoot } = options;
+  try {
+    const { projectId } = await openYouTubeSong(options, url);
+    const original = await library.readProject(projectId!);
+    const { document } = archivedProjectFor(original);
+    const path = join(stateRoot, "old.ocarchive");
+    await writeFile(
+      path,
+      writePortableProjectArchive({
+        document,
+        media: {
+          bytes: wav.subarray(44),
+          channels: 1,
+          encoding: "pcm_s16le",
+          sampleRate: 48000,
+          sourceSnapshotId: document.records.sources[0]!.snapshots[0]!.id,
+          ...document.records.projectRange,
+        },
+      }).archive,
+    );
+    await media.deleteSong(projectId!, original.projectRevisionId, projectId!);
+    changeAudio();
+    await openYouTubeSong({ ...options, media: fresh }, url);
+    const imports = new ProjectArchiveImports({
+      library,
+      cache: offlineCache,
+      pickArchive: async () => path,
+    });
+    expect(await imports.importArchive({ adoptOfflineMedia: true })).toMatchObject({
+      state: "imported",
+      offlineMedia: { verification: "archive_attested" },
+    });
+    expect(library.listProjects()).toHaveLength(2);
+  } finally {
+    await fresh.dispose();
+    await close();
+  }
+});
+
+it("reopens the only saved variant without acquiring it again after deleting the original", async () => {
+  const { options, createMedia, changeAudio, start, close } = await fixture();
+  const next = createMedia(),
+    again = createMedia();
+  try {
+    const { projectId } = await openYouTubeSong(options, url);
+    const original = await options.library.readProject(projectId!);
+    changeAudio();
+    const { changedAudio } = await openYouTubeSong({ ...options, media: next }, url);
+    const variant = await openYouTubeSong(
+      { ...options, media: next, saveOffline: true, confirmChangedAudio: changedAudio },
+      url,
+    );
+    await options.media.deleteSong(projectId!, original.projectRevisionId, projectId!);
+    start.mockClear();
+    expect((await openYouTubeSong({ ...options, media: again }, url)).projectId).toBe(
+      variant.projectId,
+    );
+    expect(start).not.toHaveBeenCalled();
+  } finally {
+    await again.dispose();
+    await next.dispose();
+    await close();
+  }
 });

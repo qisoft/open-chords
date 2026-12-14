@@ -20,6 +20,7 @@ import { canonicalSerialize, parseProjectContract } from "@open-chords/domain";
 import { afterEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 
+import { openOfflineMediaCache } from "../apps/desktop/src/main/offline-media-cache.ts";
 import type { ProjectOwnedRecords } from "../apps/desktop/src/main/project-library-records.ts";
 import {
   openProjectLibrary,
@@ -3022,3 +3023,152 @@ it("searches and selects lyrics through bounded IPC while Offline Mode denies lo
   });
   expect(requests).toBe(2);
 });
+
+it.each([true, false, "empty", "permanent", "mismatched"] as const)(
+  "resumes a confirmed legacy song deletion after the durable Trash move (shared=%s)",
+  async (shared) => {
+    const stateRoot = await temporaryDirectory("oc-pending-deletion-");
+    const library = await openProjectLibrary({
+      stateRoot,
+      faultInjector(point) {
+        if (point === "after_trash_move") throw new Error("interrupted");
+      },
+    });
+    const videoId = "AAAAAAAAAAA",
+      id = "project_youtube_" + createHash("sha256").update(videoId).digest("hex").slice(0, 32);
+    const envelope = envelopeForProject(id);
+    envelope.payload.extensions["openchords.youtube"] = { videoId, title: "Music" };
+    const bytes = Buffer.alloc(192044, 4);
+    const fingerprint = "sha256:" + createHash("sha256").update(bytes).digest("hex");
+    const records = ownedRecords(),
+      source = records.sources[0]!,
+      locator = source.locators[0]!;
+    if (locator.kind !== "local_file") throw new Error("Missing file");
+    source.identity = { kind: "local_file", fingerprint };
+    source.snapshots[0]!.byteFingerprint = fingerprint;
+    locator.fingerprint = fingerprint;
+    locator.path = join(stateRoot, "imported-songs", "song-1jn16e", "recording.wav");
+    const job = join(stateRoot, "song-analysis", id, "analysis-jobs", "state.json");
+    for (const file of [locator.path, job]) {
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, bytes);
+    }
+    const { projectRevisionId } = await library.createProject({ envelope, records });
+    const cache = await openOfflineMediaCache({ stateRoot, reserveBytes: 0 });
+    const range = {
+      ...records.projectRange,
+      sampleRate: 48000,
+      canonicalAudioFingerprint: source.snapshots[0]!.canonicalAudioFingerprint,
+      sourceSnapshotId: source.snapshots[0]!.id,
+    };
+    const storeRange = async (sourceSnapshotId: string) =>
+      cache.store({
+        range: { ...range, sourceSnapshotId },
+        bytes: Buffer.alloc(96000),
+        verification: "archive_attested",
+        archiveManifestHash: fingerprint,
+      });
+    await storeRange(range.sourceSnapshotId);
+    const control = await storeRange("snapshot_control");
+    if (shared) {
+      writeFileSync(join(dirname(locator.path), ".managed-recording"), "sha");
+      const copy = structuredClone(records);
+      copy.sources[0]!.locators = [];
+      if (typeof shared === "string")
+        copy.sources[0]!.snapshots.push({ ...source.snapshots[0]!, id: "snapshot_control" });
+      copy.sources.push(
+        await library.observeYouTubeSource(videoId, {
+          id: "metadata_pending",
+          observedAt: "2026-09-09T10:00:00Z",
+          provider: "youtube",
+          title: "Shared",
+        }),
+      );
+      await library.createProject({ envelope: envelopeForProject("project_copy"), records: copy });
+    }
+    await expect(library.deleteSong(id, projectRevisionId, id, async () => {})).rejects.toThrow(
+      "interrupted",
+    );
+    expect(existsSync(locator.path)).toBe(true);
+    await expect(library.restoreTrashedProject(id)).rejects.toThrow("Restorable Project");
+    let reopened = await openProjectLibrary({ stateRoot });
+    expect(existsSync(locator.path)).toBe(Boolean(shared));
+    expect(await cache.list()).toHaveLength(shared ? 2 : 1);
+    expect(await reopened.listYouTubeSources()).toHaveLength(shared ? 1 : 0);
+    if (typeof shared === "string") {
+      await reopened.trashProject("project_copy");
+      if (shared === "mismatched") {
+        const record = join(reopened.activeRoot, "trash", "project_copy", "TRASH.json");
+        writeFileSync(
+          record,
+          JSON.stringify({
+            ...JSON.parse(readFileSync(record, "utf8")),
+            projectId: "project_other",
+          }),
+        );
+        reopened = await openProjectLibrary({ stateRoot });
+      }
+      if (shared === "empty") await reopened.emptyTrash({ olderThan: new Date("2100-01-01") });
+      else await reopened.permanentlyDeleteProject("project_copy", "project_copy");
+    } else if (shared) {
+      const other = await reopened.readProject("project_copy");
+      await reopened.deleteSong("project_copy", other.projectRevisionId, "project_copy", (key) =>
+        cache.remove(key),
+      );
+    }
+    expect(reopened.listProjects()).toEqual([]);
+    expect(existsSync(locator.path)).toBe(false);
+    expect(existsSync(job)).toBe(false);
+    expect((await cache.list()).map((entry) => entry.id)).toEqual([control.entry.id]);
+    expect(await reopened.listYouTubeSources()).toEqual([]);
+  },
+);
+
+it("preserves a user recording even when its path resembles a legacy import", async () => {
+  const stateRoot = await temporaryDirectory("oc-user-file-");
+  const library = await openProjectLibrary({ stateRoot });
+  const bytes = Buffer.alloc(192044, 4);
+  const fingerprint = "sha256:" + createHash("sha256").update(bytes).digest("hex");
+  const records = ownedRecords(),
+    source = records.sources[0]!,
+    locator = source.locators[0]!;
+  if (locator.kind !== "local_file") throw new Error("Missing file");
+  source.identity = { kind: "local_file", fingerprint };
+  source.snapshots[0]!.byteFingerprint = fingerprint;
+  locator.fingerprint = fingerprint;
+  locator.path = join(stateRoot, "imported-songs", "song-1jn16e", "recording.wav");
+
+  mkdirSync(dirname(locator.path), { recursive: true });
+  writeFileSync(locator.path, bytes);
+  const { projectRevisionId } = await library.createProject({
+    envelope: goldenEnvelope(),
+    records,
+  });
+  const videoId = "AAAAAAAAAAA";
+  const id = "project_youtube_" + createHash("sha256").update(videoId).digest("hex").slice(0, 32);
+  const envelope = envelopeForProject(id);
+  envelope.payload.extensions["openchords.youtube"] = { videoId, title: "Music" };
+  const restored = await library.restoreProjectRevision({ envelope, records });
+  await library.deleteSong(id, restored.projectRevisionId, id, async () => {});
+  expect(existsSync(join(dirname(locator.path), ".managed-recording"))).toBe(false);
+  await library.deleteSong("project_golden", projectRevisionId, "project_golden", async () => {});
+  expect(existsSync(locator.path)).toBe(true);
+});
+
+it.each(["permanent", "empty"])(
+  "removes analysis after ordinary Trash deletion without media markers (%s)",
+  async (mode) => {
+    const stateRoot = await temporaryDirectory("oc-trash-analysis-");
+    const library = await openProjectLibrary({ stateRoot });
+    const id = "project_golden";
+    await library.createProject({ envelope: goldenEnvelope(), records: ownedRecords() });
+    const job = join(stateRoot, "song-analysis", id, "analysis-jobs", "state.json");
+    mkdirSync(dirname(job), { recursive: true });
+    writeFileSync(job, "{}");
+    await library.trashProject(id);
+    expect(existsSync(job)).toBe(true);
+    if (mode === "empty") await library.emptyTrash({ olderThan: new Date("2100-01-01") });
+    else await library.permanentlyDeleteProject(id, id);
+    expect(existsSync(job)).toBe(false);
+  },
+);

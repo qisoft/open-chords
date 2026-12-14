@@ -302,7 +302,7 @@ export function YouTubeControls({
               <article key={source.id}>
                 <h4>{source.title ?? source.videoId}</h4>
                 <p>{source.uploader}</p>
-                <p>{source.snapshots.length} verified Snapshots.</p>
+                <p>{source.snapshots.length} retained Snapshots.</p>
                 <p>Observed {source.observedAt ?? "unknown"}</p>
                 <button onClick={() => setUrl(youTubeWatchUrl(source.videoId))}>
                   Select {source.title ?? source.videoId}

@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { lstat, mkdir, open, opendir, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 
@@ -9,7 +9,11 @@ import { copyAcquiredFile } from "./acquisition-files.ts";
 import { AcquisitionSessionError } from "./acquisition-session.ts";
 import { readBoundedFile } from "./bounded-file.ts";
 import { syncDirectory } from "./filesystem-durability.ts";
-import { SourceRecordSchema, SourceSnapshotSchema } from "./project-library-records.ts";
+import {
+  acquiredSnapshotId,
+  SourceRecordSchema,
+  SourceSnapshotSchema,
+} from "./project-library-records.ts";
 
 const Manifest = z.strictObject({
   version: z.literal(1),
@@ -23,15 +27,11 @@ const Manifest = z.strictObject({
     sha256: z.string().regex(/^[a-f0-9]{64}$/u),
   }),
 });
-const snapshotId = (value: z.infer<typeof SourceSnapshotSchema>) => {
-  const { id: _id, ...content } = value;
-  return `snapshot_${createHash("sha256").update(canonicalSerialize(content)).digest("hex")}`;
-};
 export function createAcquiredSnapshot(input: unknown) {
   const parsed = SourceSnapshotSchema.parse(input);
   if (parsed.provenance.kind !== "youtube_acquisition")
     throw new Error("invalid_acquisition_snapshot");
-  return { ...parsed, id: snapshotId(parsed) };
+  return { ...parsed, id: acquiredSnapshotId(parsed) };
 }
 
 export async function readAcquiredSources(root: string) {
@@ -61,7 +61,7 @@ export async function readAcquiredSources(root: string) {
         manifest.source.locators.length !== 0 ||
         snapshot.metadataObservationIds.length !== 0 ||
         snapshot.id !== entry.name ||
-        snapshotId(snapshot) !== snapshot.id ||
+        acquiredSnapshotId(snapshot) !== snapshot.id ||
         manifest.source.identity.kind !== "youtube" ||
         snapshot.provenance.kind !== "youtube_acquisition" ||
         manifest.source.identity.videoId !== snapshot.provenance.videoId ||
@@ -103,7 +103,7 @@ export async function publishAcquiredSnapshot(
   const snapshot = SourceSnapshotSchema.parse(input.snapshot);
   if (
     snapshot.provenance.kind !== "youtube_acquisition" ||
-    snapshot.id !== snapshotId(snapshot) ||
+    snapshot.id !== acquiredSnapshotId(snapshot) ||
     snapshot.metadataObservationIds.length !== 0
   )
     throw new Error("invalid_acquisition_snapshot");

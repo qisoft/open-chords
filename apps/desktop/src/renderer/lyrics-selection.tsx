@@ -7,7 +7,7 @@ import { LyricsInputSchema, type LyricsInput } from "@open-chords/domain";
 import { Captions, Check, ExternalLink, Search } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
-import { songSearchTerms } from "./song-lyrics.tsx";
+import { songSearchTerms } from "../song-metadata.ts";
 
 export function LyricsSelection({
   onDirty,
@@ -52,7 +52,7 @@ export function LyricsSelection({
   }, [saving, onSaving]);
   const [status, setStatus] = useState("");
   const [offline, setOffline] = useState<boolean | null>(null);
-  const defaults = songSearchTerms(snapshot);
+  const defaults = songSearchTerms(snapshot.project.extensions["openchords.youtube"]);
   const [query, setQuery] = useState(defaults.query);
   const [videoId, setVideoId] = useState(defaults.videoId);
   const searchRevision = useRef(snapshot.projectRevisionId);

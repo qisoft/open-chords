@@ -12,6 +12,7 @@ export type ProjectStreamUpdate<TSnapshot extends EventSnapshot> =
   | { kind: "snapshot"; snapshot: TSnapshot };
 
 export class ProjectEventStream<TSnapshot extends EventSnapshot> {
+  readonly #epochs = new Map<string, number>();
   readonly #lastSequences = new Map<string, number>();
   readonly #recoveries = new Map<
     string,
@@ -26,6 +27,16 @@ export class ProjectEventStream<TSnapshot extends EventSnapshot> {
     this.#refresh = refresh;
   }
 
+  epoch(projectId: string) {
+    return this.#epochs.get(projectId) ?? 0;
+  }
+
+  forget(projectId: string) {
+    this.#epochs.set(projectId, this.epoch(projectId) + 1);
+    this.#lastSequences.delete(projectId);
+    this.#recoveries.delete(projectId);
+  }
+
   synchronize(projectId: string, eventSequence: number): void {
     if (!Number.isSafeInteger(eventSequence) || eventSequence < 0) {
       throw new Error("Project event sequence must be a non-negative safe integer");
@@ -36,6 +47,7 @@ export class ProjectEventStream<TSnapshot extends EventSnapshot> {
 
   async accept(rawEvent: unknown): Promise<ProjectStreamUpdate<TSnapshot>> {
     const event = ProjectEventSchema.parse(rawEvent);
+    const epoch = this.epoch(event.projectId);
     while (true) {
       const lastSequence = this.#lastSequences.get(event.projectId) ?? 0;
       if (event.sequence <= lastSequence) return { kind: "ignored" };
@@ -46,7 +58,7 @@ export class ProjectEventStream<TSnapshot extends EventSnapshot> {
 
       let recovery = this.#recoveries.get(event.projectId);
       if (recovery === undefined) {
-        const promise = this.#recoverGap(event.projectId, event.sequence);
+        const promise = this.#recoverGap(event.projectId, event.sequence, epoch);
         recovery = { promise, snapshotDelivered: false };
         this.#recoveries.set(event.projectId, recovery);
         const cleanup = () => {
@@ -58,6 +70,7 @@ export class ProjectEventStream<TSnapshot extends EventSnapshot> {
       }
 
       const result = await recovery.promise;
+      if (epoch !== this.epoch(event.projectId)) return { kind: "ignored" };
       if (result.advancedSequence && !recovery.snapshotDelivered) {
         recovery.snapshotDelivered = true;
         return { kind: "snapshot", snapshot: result.snapshot };
@@ -68,6 +81,7 @@ export class ProjectEventStream<TSnapshot extends EventSnapshot> {
   async #recoverGap(
     projectId: string,
     targetSequence: number,
+    epoch: number,
   ): Promise<{ advancedSequence: boolean; snapshot: TSnapshot }> {
     let advancedSequence = false;
     let snapshot: TSnapshot | undefined;
@@ -75,6 +89,7 @@ export class ProjectEventStream<TSnapshot extends EventSnapshot> {
     for (let attempt = 0; attempt < MAX_GAP_RECOVERY_REFRESHES; attempt += 1) {
       const sequenceBeforeRefresh = this.#lastSequences.get(projectId) ?? 0;
       snapshot = await this.#refresh(projectId);
+      if (epoch !== this.epoch(projectId)) return { advancedSequence: false, snapshot };
       if (snapshot.eventSequence > sequenceBeforeRefresh) {
         this.synchronize(projectId, snapshot.eventSequence);
         advancedSequence = true;

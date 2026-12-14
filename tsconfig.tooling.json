@@ -6,6 +6,7 @@
     "types": ["node", "vitest/globals"]
   },
   "include": [
+    "apps/desktop/src/song-metadata.ts",
     "apps/desktop/src/main/**/*.ts",
     "apps/desktop/src/preload/**/*.ts",
     "apps/desktop/src/renderer/committed-project-store.ts",

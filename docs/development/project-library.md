@@ -40,6 +40,8 @@ The default path policy resolves existing ancestors to prevent symlink bypasses,
 
 Deleting a Project first moves its owned records to Library Trash. Restore is reversible. Immediate permanent deletion requires the exact Project ID as confirmation; default Empty Trash selects records older than 30 days. Each lifecycle mutation reconciles its in-memory authority from disk after a post-move/delete failure. A parent-directory sync failure blocks further mutation and defers object collection until reopen establishes a durable state. After a durable permanent deletion, the Library reclaims only content-addressed objects that no remaining active or trashed revision references, and defers reclamation entirely while any Project is damaged. These operations remove Library-owned records only and never delete external Source media, export targets, or already-created archives.
 
+The Library song action confirms the current revision and marks the Trash record for permanent deletion. Once the move is durable the song cannot be restored from Trash. Startup retries interrupted cleanup using the marked revisions. Cleanup checks every remaining revision, including ordinary Trash, before dropping shared media or acquisition evidence. It removes the song analysis journal and verified legacy YouTube recordings only within the current profile. User-selected WAV files and exports stay outside this operation.
+
 ## Verification
 
 Run:

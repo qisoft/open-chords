@@ -55,12 +55,18 @@ const revisionRequest = {
 const snapshotRequestSchema = JsonExportOptionsSchema.extend(revisionRequest);
 const lrcRequestSchema = z.strictObject(revisionRequest);
 const archiveRequestSchema = z.strictObject({ ...revisionRequest, includeMedia: z.boolean() });
-const journalSchema = z.strictObject({
+const EXPORT_JOURNAL_LIMIT = 4 * 1024 * 1024;
+const ExportJournalSchema = z.strictObject({
   version: z.literal(1),
+  ownerRevision: z
+    .string()
+    .regex(/^projectrevision_[a-f0-9]{32}$/)
+    .optional(),
   libraryRoot: z.string().min(1),
   projectId: StableIdSchema,
   receipt: ExportReceiptSchema,
 });
+
 type Options = {
   library: ProjectLibrary;
   media?: Pick<LocalMediaService, "readVerifiedProjectRange">;
@@ -140,6 +146,18 @@ export class ProjectExports {
   }
   receipts(projectId: string) {
     return this.#options.library.listExportReceipts(projectId);
+  }
+
+  async withSongDeletion(remove: () => Promise<void>) {
+    if (this.busy) throw new Error("Export is running");
+    this.#recovering = true;
+    try {
+      await remove();
+      // A failed Trash sync leaves the move visible but not necessarily durable.
+      if (this.#pendingRecovery) await this.#recoverPending(true);
+    } finally {
+      this.#recovering = false;
+    }
   }
 
   async #performAction(action: ExportAction) {
@@ -375,15 +393,15 @@ export class ProjectExports {
       await syncDirectory(this.#options.stateRoot);
       journalPath = join(this.#journalRoot, `${id}.json`);
       // Persist recovery intent before target publication. A receipt failure can then be retried.
-      await writeDurable(
-        journalPath,
-        canonicalSerialize({
-          version: 1,
-          libraryRoot: root,
-          projectId: request.projectId,
-          receipt,
-        }),
-      );
+      const journalContent = canonicalSerialize({
+        ownerRevision: this.#options.library.projectCreationRevision(request.projectId),
+        version: 1,
+        libraryRoot: root,
+        projectId: request.projectId,
+        receipt,
+      });
+      if (Buffer.byteLength(journalContent) > EXPORT_JOURNAL_LIMIT) throw new ExportTooLargeError();
+      await writeDurable(journalPath, journalContent);
       await syncDirectory(this.#journalRoot);
       await writeDurable(temporary, content);
       await syncDirectory(parent);
@@ -437,7 +455,7 @@ export class ProjectExports {
     }
   }
 
-  async #recoverPending() {
+  async #recoverPending(cleanupOnly = false) {
     this.#pendingRecovery = 0;
     let names: string[];
     try {
@@ -456,11 +474,12 @@ export class ProjectExports {
     }
     for (const name of names) {
       const path = join(this.#journalRoot, name);
+      let retired = false;
       try {
         if (!/^export_[a-f0-9]{32}\.json$/.test(name))
           throw new Error("Invalid export recovery record");
-        const journal = journalSchema.parse(
-          JSON.parse((await readBoundedFile(path, 64 * 1024)).toString("utf8")),
+        const journal = ExportJournalSchema.parse(
+          JSON.parse((await readBoundedFile(path, EXPORT_JOURNAL_LIMIT)).toString("utf8")),
         );
         const format = journal.receipt.format;
         if (
@@ -469,29 +488,40 @@ export class ProjectExports {
           !isExportFormat(format)
         )
           throw new Error("Export recovery identity mismatch");
-        const { maxBytes } = TARGETS[format];
-        const parent = await this.#validateTarget(journal.receipt.outputLocation, format);
-        const temporary = join(parent, `.${journal.receipt.id}.tmp`);
-        let targetMatches = false;
-        try {
-          targetMatches =
-            hash(await readBoundedFile(journal.receipt.outputLocation, maxBytes)) ===
-            journal.receipt.outputHash;
-        } catch (error) {
-          if (!missing(error)) throw error;
+        retired = this.#options.library.exportOwnerIsGone(
+          journal.projectId,
+          journal.ownerRevision,
+          journal.receipt.createdAt,
+        );
+        if (cleanupOnly && !retired) {
+          this.#pendingRecovery++;
+          continue;
         }
-        if (targetMatches)
-          await this.#options.library.recordExportReceipt(journal.projectId, journal.receipt);
-        else {
-          // An existing Receipt is proof of a completed export even if the user later moved the file.
-          const completed = this.receipts(journal.projectId).some(
-            (receipt) => canonicalSerialize(receipt) === canonicalSerialize(journal.receipt),
-          );
-          if (!completed) {
-            try {
-              await lstat(temporary);
-            } catch {
-              throw new Error("Published export needs manual recovery");
+        const { maxBytes } = TARGETS[format];
+        const parent = await this.#validateTarget(journal.receipt.outputLocation, format, retired);
+        const temporary = join(parent, `.${journal.receipt.id}.tmp`);
+        if (!retired) {
+          let targetMatches = false;
+          try {
+            targetMatches =
+              hash(await readBoundedFile(journal.receipt.outputLocation, maxBytes)) ===
+              journal.receipt.outputHash;
+          } catch (error) {
+            if (!missing(error)) throw error;
+          }
+          if (targetMatches)
+            await this.#options.library.recordExportReceipt(journal.projectId, journal.receipt);
+          else {
+            // An existing Receipt is proof of a completed export even if the user later moved the file.
+            const completed = this.receipts(journal.projectId).some(
+              (receipt) => canonicalSerialize(receipt) === canonicalSerialize(journal.receipt),
+            );
+            if (!completed) {
+              try {
+                await lstat(temporary);
+              } catch {
+                throw new Error("Published export needs manual recovery");
+              }
             }
           }
         }
@@ -506,12 +536,14 @@ export class ProjectExports {
         await rm(path);
         await syncDirectory(this.#journalRoot);
       } catch {
-        this.#pendingRecovery++;
+        // Retry staging cleanup on startup if an external volume is offline.
+        // Deleted projects have no receipt to recover in the UI.
+        if (!retired) this.#pendingRecovery++;
       }
     }
   }
 
-  async #validateTarget(target: string, format: ExportFormat) {
+  async #validateTarget(target: string, format: ExportFormat, stagingOnly = false) {
     if (
       !isAbsolute(target) ||
       !target.toLowerCase().endsWith(TARGETS[format].extension) ||
@@ -536,6 +568,7 @@ export class ProjectExports {
       if (nested(await realpath(root), join(canonicalParent, basename(target))))
         throw new Error("Protected export target");
     }
+    if (stagingOnly) return parent;
     try {
       const stat = await lstat(target);
       if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1)

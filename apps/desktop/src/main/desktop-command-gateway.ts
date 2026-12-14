@@ -95,10 +95,14 @@ export type ProjectAuthority = {
     project: ProjectContract;
     projectRevisionId: string;
   } | null>;
-  songSummary?(
-    id: string,
-  ):
-    | { title: string; durationSeconds: number; hasLyrics: boolean; chordsReady: boolean }
+  songSummary?(id: string):
+    | {
+        artist?: string;
+        title: string;
+        durationSeconds: number;
+        hasLyrics: boolean;
+        chordsReady: boolean;
+      }
     | undefined;
   listProjects(): readonly {
     compatibility?: "read_only" | "writable";
@@ -109,6 +113,11 @@ export type ProjectAuthority = {
 };
 
 export type LocalMediaAuthority = {
+  deleteSong?(
+    projectId: string,
+    expectedProjectRevisionId: string,
+    confirmedProjectId: string,
+  ): Promise<void>;
   createProject(input: {
     capabilityId: string;
     endSourceSample: number;
@@ -376,6 +385,45 @@ export class DesktopCommandGateway {
     if (command.type === "alignment.perform") return this.#performAlignment(command);
     if (command.type === "models.perform") return this.#performModels(command);
     if (command.type === "lyrics.perform") return this.#performLyrics(command);
+    if (command.type === "project.delete_song") {
+      try {
+        const remove = this.#mediaAuthority?.deleteSong?.bind(this.#mediaAuthority);
+        if (!remove || command.projectId !== command.confirmedProjectId)
+          throw new Error("Song deletion unavailable");
+        const operation = () =>
+          remove(command.projectId, command.expectedProjectRevisionId, command.confirmedProjectId);
+        const guarded = () =>
+          this.#exports ? this.#exports.withSongDeletion(operation) : operation();
+        if (this.#youtube) await this.#youtube.withSongDeletion(guarded);
+        else await guarded();
+        return this.#listProjects(command);
+      } catch {
+        if (
+          !this.#authority
+            .listProjects()
+            .some((entry) => entry.projectId === command.projectId && entry.status === "active")
+        ) {
+          return {
+            action: "none",
+            response: errorResponse(
+              "project_not_found",
+              "Song removed. Reopen the library to retry any unfinished cleanup.",
+              false,
+              command,
+            ),
+          };
+        }
+        return {
+          action: "none",
+          response: errorResponse(
+            "capability_unavailable",
+            "Could not complete deletion. Check the refreshed library before trying again.",
+            true,
+            command,
+          ),
+        };
+      }
+    }
     if (command.type === "project.list") return this.#listProjects(command);
     if (command.type === "project.get_snapshot") return this.#readSnapshot(command);
     if (
@@ -527,7 +575,9 @@ export class DesktopCommandGateway {
     }
   }
 
-  #listProjects(command: Extract<DesktopCommand, { type: "project.list" }>): DesktopGatewayResult {
+  #listProjects(
+    command: Extract<DesktopCommand, { type: "project.list" | "project.delete_song" }>,
+  ): DesktopGatewayResult {
     const projects = this.#authority
       .listProjects()
       .filter(
