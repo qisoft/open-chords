@@ -260,7 +260,7 @@ it("requires confirmation bound to changed PCM, preserves the first project and 
     expect(start).toHaveBeenCalledTimes(3);
     await options.media.deleteSong(first.projectId!, original.projectRevisionId, first.projectId!);
     changeAudio(monoPcmWav([9, 8, 7, 6]));
-    const third = await openYouTubeSong({ ...options, media: fresh }, url);
+    const third = await openYouTubeSong(options, url);
     expect(third.changedAudio).toMatch(/^sha256:/);
     expect(third.projectId).toBeUndefined();
   } finally {
@@ -863,6 +863,32 @@ it("restores archive-attested audio after deleting and reacquiring a different r
     expect(library.listProjects()).toHaveLength(2);
   } finally {
     await fresh.dispose();
+    await close();
+  }
+});
+
+it("reopens the only saved variant without acquiring it again after deleting the original", async () => {
+  const { options, createMedia, changeAudio, start, close } = await fixture();
+  const next = createMedia(),
+    again = createMedia();
+  try {
+    const { projectId } = await openYouTubeSong(options, url);
+    const original = await options.library.readProject(projectId!);
+    changeAudio();
+    const { changedAudio } = await openYouTubeSong({ ...options, media: next }, url);
+    const variant = await openYouTubeSong(
+      { ...options, media: next, saveOffline: true, confirmChangedAudio: changedAudio },
+      url,
+    );
+    await options.media.deleteSong(projectId!, original.projectRevisionId, projectId!);
+    start.mockClear();
+    expect((await openYouTubeSong({ ...options, media: again }, url)).projectId).toBe(
+      variant.projectId,
+    );
+    expect(start).not.toHaveBeenCalled();
+  } finally {
+    await again.dispose();
+    await next.dispose();
     await close();
   }
 });

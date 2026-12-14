@@ -58,6 +58,27 @@ export function SongLibrary({
   const [deleting, setDeleting] = useState(false);
   const request = useRef(0);
   const groups = useMemo(() => artistGroups(songs ?? []), [songs]);
+  const labels = useMemo(() => {
+    const titles = new Map<string, string[]>();
+    for (const song of songs ?? []) {
+      const key = (song.title ?? song.projectId).normalize().toLowerCase();
+      const ids = titles.get(key) ?? [];
+      ids.push(song.projectId);
+      titles.set(key, ids);
+    }
+    const suffixes = new Map<string, string>();
+    for (const ids of titles.values()) {
+      if (ids.length < 2) continue;
+      let length = 8;
+      while (
+        length < Math.max(...ids.map((id) => id.length)) &&
+        new Set(ids.map((id) => id.slice(-length))).size < ids.length
+      )
+        length++;
+      for (const id of ids) suffixes.set(id, "#" + id.slice(-length));
+    }
+    return suffixes;
+  }, [songs]);
   const letters = [...new Set(groups.map((group) => group.letter))].sort((a, b) =>
     collator.compare(a, b),
   );
@@ -214,7 +235,11 @@ export function SongLibrary({
                   <span>
                     <strong>{song.title ?? song.projectId}</strong>
                     <small>
-                      {[song.chordsReady ? "Chords" : "Recording", song.hasLyrics ? "Lyrics" : null]
+                      {[
+                        song.chordsReady ? "Chords" : "Recording",
+                        song.hasLyrics ? "Lyrics" : null,
+                        labels.get(song.projectId),
+                      ]
                         .filter(Boolean)
                         .join("  ·  ")}
                     </small>
@@ -238,7 +263,9 @@ export function SongLibrary({
                   <button
                     className="delete-song"
                     title="Delete song"
-                    aria-label={"Delete " + (song.title ?? song.projectId)}
+                    aria-label={["Delete", song.title ?? song.projectId, labels.get(song.projectId)]
+                      .filter(Boolean)
+                      .join(" ")}
                     onClick={() => setPending(song)}
                   >
                     <Trash2 size={17} />
@@ -261,7 +288,9 @@ export function SongLibrary({
             }}
           >
             <h2 id="delete-title">Delete song?</h2>
-            <strong>{pending.title ?? pending.projectId}</strong>
+            <strong>
+              {pending.title ?? pending.projectId} {labels.get(pending.projectId)}
+            </strong>
             <p>
               This permanently deletes the song, lyrics, chords, edits, metadata and its offline
               audio. Shared recordings and original files are kept.

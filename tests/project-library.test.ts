@@ -3057,6 +3057,14 @@ it.each([true, false])(
       writeFileSync(join(dirname(locator.path), ".managed-recording"), "sha");
       const copy = structuredClone(records);
       copy.sources[0]!.locators = [];
+      copy.sources.push(
+        await library.observeYouTubeSource(videoId, {
+          id: "metadata_pending",
+          observedAt: "2026-09-09T10:00:00Z",
+          provider: "youtube",
+          title: "Shared",
+        }),
+      );
       await library.createProject({ envelope: envelopeForProject("project_copy"), records: copy });
     }
     await expect(library.deleteSong(id, projectRevisionId, id, async () => {})).rejects.toThrow(
@@ -3066,6 +3074,7 @@ it.each([true, false])(
     await expect(library.restoreTrashedProject(id)).rejects.toThrow("Restorable Project");
     const reopened = await openProjectLibrary({ stateRoot });
     expect(existsSync(locator.path)).toBe(shared);
+    expect(await reopened.listYouTubeSources()).toHaveLength(shared ? 1 : 0);
     if (shared) {
       const other = await reopened.readProject("project_copy");
       await reopened.deleteSong(
@@ -3078,6 +3087,7 @@ it.each([true, false])(
     expect(reopened.listProjects()).toEqual([]);
     expect(existsSync(locator.path)).toBe(false);
     expect(existsSync(job)).toBe(false);
+    expect(await reopened.listYouTubeSources()).toEqual([]);
   },
 );
 

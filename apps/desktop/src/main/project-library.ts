@@ -518,14 +518,19 @@ export class ProjectLibrary {
     return first.revision.projectRevisionId;
   }
 
-  youtubeRecordingProjects(sourceId: string) {
+  youtubeRecordingProjects(videoId: string) {
     const projects = [];
     for (const [projectId, entry] of this.#entries) {
       const records = entry.revision?.payload.records;
       if (
         entry.location === "active" &&
         entry.status !== "damaged" &&
-        records?.projectRange.sourceId === sourceId
+        records?.sources.some(
+          (source) =>
+            source.id === records.projectRange.sourceId &&
+            source.identity.kind === "youtube" &&
+            source.identity.videoId === videoId,
+        )
       )
         projects.push({ projectId, records: structuredClone(records) });
     }
@@ -1435,17 +1440,23 @@ export class ProjectLibrary {
     )
       throw new Error("Invalid pending song deletion");
     const shared = new Set<string>();
-    const { audio, videos, files, owned } = songReferences(
+    const { audio, videos, files, owned, allVideos } = songReferences(
       this.#stateRoot,
       song.revisions,
       this.#locatorCatalog,
     );
+    // Secondary archive sources may retain a video but cannot initiate cleanup.
+    // Carry forward the primary owner's deletion intent until its last reference.
+    const marker = (video: string) =>
+      join(this.#activeRoot, ".delete-video-" + createHash("sha256").update(video).digest("hex"));
+    for (const video of allVideos) if (await pathEntryExists(marker(video))) videos.add(video);
     for (const [id, entry] of this.#entries) {
       if (id === projectId) continue;
       if (entry.status === "damaged") throw new Error("Cannot verify shared recordings");
       const retained = songReferences(this.#stateRoot, entry.revisions, this.#locatorCatalog);
       for (const value of retained.audio) audio.delete(value);
-      for (const value of retained.allVideos) videos.delete(value);
+      for (const value of retained.allVideos)
+        if (videos.delete(value)) await atomicWriteFile(marker(value), value);
       for (const fingerprint of files.values())
         if (retained.fingerprints.has(fingerprint)) shared.add(fingerprint);
     }
@@ -1469,6 +1480,8 @@ export class ProjectLibrary {
         await syncDirectory(parent);
       }
     }
+    for (const video of videos) await rm(marker(video), { force: true });
+    if (videos.size) await syncDirectory(this.#activeRoot);
     await this.#permanentlyDeleteProject(projectId);
   }
 

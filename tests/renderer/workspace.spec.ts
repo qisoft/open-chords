@@ -1744,6 +1744,7 @@ test("library filters artists and permanently removes only the last copy of shar
     "blur – Beetlebum",
     "Bowie — Heroes",
     "Karma",
+    "Bowie — Heroes",
   ].entries()) {
     const envelope = ProjectEnvelopeSchema.parse(
       JSON.parse(fixture.replaceAll("project_golden", "project_artist_" + index)),
@@ -1758,10 +1759,10 @@ test("library filters artists and permanently removes only the last copy of shar
   try {
     const page = await application.firstWindow();
     const rows = page.locator(".song-entry");
-    await expect(rows).toHaveCount(4);
+    await expect(rows).toHaveCount(5);
     const button = (name: string) => page.getByRole("button", { name, exact: true });
     await button("B").click();
-    await expect(rows).toHaveCount(3);
+    await expect(rows).toHaveCount(4);
     await button("Blur").click();
     await expect(rows).toHaveCount(2);
     await button("All artists").click();
@@ -1770,12 +1771,15 @@ test("library filters artists and permanently removes only the last copy of shar
     await search.fill("RADIOHEAD");
     await expect(rows).toHaveText(/Karma/);
     await search.fill("heroes");
-    await expect(rows).toHaveCount(1);
-    await button("Delete Bowie — Heroes").click();
+    await expect(rows).toHaveCount(2);
+    await expect(rows.first()).toContainText("#artist_2");
+    await expect(rows.last()).toContainText("#artist_4");
+    await button("Delete Bowie — Heroes #artist_2").click();
+    await expect(page.getByRole("dialog")).toContainText("#artist_2");
     await button("Cancel").click();
-    await expect(rows).toHaveCount(1);
+    await expect(rows).toHaveCount(2);
     await search.fill("");
-    for (let remaining = 3; remaining >= 0; remaining--) {
+    for (let remaining = 4; remaining >= 0; remaining--) {
       await page.locator(".delete-song").first().click();
       await button("Delete permanently").click();
       await expect(rows).toHaveCount(remaining);
