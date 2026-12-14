@@ -3061,19 +3061,21 @@ it.each([true, false, "empty", "permanent"] as const)(
       canonicalAudioFingerprint: source.snapshots[0]!.canonicalAudioFingerprint,
       sourceSnapshotId: source.snapshots[0]!.id,
     };
-    const storeRange = async (sourceId: string) =>
+    const storeRange = async (sourceSnapshotId: string) =>
       cache.store({
-        range: { ...range, sourceId },
+        range: { ...range, sourceSnapshotId },
         bytes: Buffer.alloc(96000),
         verification: "archive_attested",
         archiveManifestHash: fingerprint,
       });
-    await storeRange(source.id);
-    const control = await storeRange("source_control");
+    await storeRange(range.sourceSnapshotId);
+    const control = await storeRange("snapshot_control");
     if (shared) {
       writeFileSync(join(dirname(locator.path), ".managed-recording"), "sha");
       const copy = structuredClone(records);
       copy.sources[0]!.locators = [];
+      if (typeof shared === "string")
+        copy.sources[0]!.snapshots.push({ ...source.snapshots[0]!, id: "snapshot_control" });
       copy.sources.push(
         await library.observeYouTubeSource(videoId, {
           id: "metadata_pending",
@@ -3141,3 +3143,21 @@ it("preserves a user recording even when its path resembles a legacy import", as
   await library.deleteSong("project_golden", projectRevisionId, "project_golden", async () => {});
   expect(existsSync(locator.path)).toBe(true);
 });
+
+it.each(["permanent", "empty"])(
+  "removes analysis after ordinary Trash deletion without media markers (%s)",
+  async (mode) => {
+    const stateRoot = await temporaryDirectory("oc-trash-analysis-");
+    const library = await openProjectLibrary({ stateRoot });
+    const id = "project_golden";
+    await library.createProject({ envelope: goldenEnvelope(), records: ownedRecords() });
+    const job = join(stateRoot, "song-analysis", id, "analysis-jobs", "state.json");
+    mkdirSync(dirname(job), { recursive: true });
+    writeFileSync(job, "{}");
+    await library.trashProject(id);
+    expect(existsSync(job)).toBe(true);
+    if (mode === "empty") await library.emptyTrash({ olderThan: new Date("2100-01-01") });
+    else await library.permanentlyDeleteProject(id, id);
+    expect(existsSync(job)).toBe(false);
+  },
+);

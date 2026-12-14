@@ -66,7 +66,7 @@ import {
   validateStoredPayload,
   type StoredProjectPayload,
 } from "./project-payload.ts";
-import { songReferences, removeSongFiles } from "./song-cleanup.ts";
+import { songReferences, removeSongFiles, removeSongAnalysis } from "./song-cleanup.ts";
 import { windowsLocalVolumeCommand } from "./windows-local-volume-command.ts";
 import {
   writeYouTubeSources,
@@ -1489,7 +1489,7 @@ export class ProjectLibrary {
       await removeAudio(id);
       await rm(this.#audioMarker(id), { force: true });
     }
-    await removeSongFiles(this.#stateRoot, projectId, files, owned, shared);
+    await removeSongFiles(this.#stateRoot, files, owned, shared);
     const catalog = this.#youtubeCatalog.filter(
       (source) => source.identity.kind !== "youtube" || !videos.has(source.identity.videoId),
     );
@@ -1599,8 +1599,7 @@ export class ProjectLibrary {
       entry?.location !== "trashed" ||
       !entry.trashRecord ||
       !entry.revision ||
-      entry.status === "damaged" ||
-      entry.trashRecord.projectId !== projectId
+      entry.status === "damaged"
     )
       return this.#permanentlyDeleteProject(projectId, batch);
     const markers = join(this.#activeRoot, "deferred-media");
@@ -1628,6 +1627,7 @@ export class ProjectLibrary {
     await assertManagedDirectory(this.#activeRoot, directory);
     const record = {
       ...entry.trashRecord,
+      projectId,
       deleteSongRevision: entry.revision.revision.projectRevisionId,
       deferredOnly: true as const,
     };
@@ -1645,6 +1645,8 @@ export class ProjectLibrary {
     const staging = join(this.#activeRoot, "staging");
     await assertManagedDirectory(this.#activeRoot, staging);
     const discarded = join(staging, "deleted-" + randomUUID());
+    // Keep the Trash entry available for retry if the analysis state is locked.
+    await removeSongAnalysis(this.#stateRoot, projectId);
     await rename(projectDirectory, discarded);
     try {
       await syncDirectory(staging);

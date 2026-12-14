@@ -129,7 +129,6 @@ async function managedFile(root: string, folders: string[], name: string, expect
 
 export async function removeSongFiles(
   stateRoot: string,
-  projectId: string,
   files: Map<string, string>,
   owned: Map<string, string>,
   shared: Set<string>,
@@ -182,5 +181,8 @@ export async function removeSongFiles(
       if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
     }
   }
+}
+
+export async function removeSongAnalysis(stateRoot: string, projectId: string) {
   await managedFile(stateRoot, ["song-analysis", projectId, "analysis-jobs"], "state.json");
 }
