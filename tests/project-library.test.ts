@@ -3079,3 +3079,27 @@ it.each([true, false])(
     expect(existsSync(job)).toBe(false);
   },
 );
+
+it("preserves a user recording even when its path resembles a legacy import", async () => {
+  const stateRoot = await temporaryDirectory("oc-user-file-");
+  const library = await openProjectLibrary({ stateRoot });
+  const bytes = Buffer.alloc(192044, 4);
+  const fingerprint = "sha256:" + createHash("sha256").update(bytes).digest("hex");
+  const records = ownedRecords(),
+    source = records.sources[0]!,
+    locator = source.locators[0]!;
+  if (locator.kind !== "local_file") throw new Error("Missing file");
+  source.identity = { kind: "local_file", fingerprint };
+  source.snapshots[0]!.byteFingerprint = fingerprint;
+  locator.fingerprint = fingerprint;
+  locator.path = join(stateRoot, "imported-songs", "song-1jn16e", "recording.wav");
+
+  mkdirSync(dirname(locator.path), { recursive: true });
+  writeFileSync(locator.path, bytes);
+  const { projectRevisionId } = await library.createProject({
+    envelope: goldenEnvelope(),
+    records,
+  });
+  await library.deleteSong("project_golden", projectRevisionId, "project_golden", async () => {});
+  expect(existsSync(locator.path)).toBe(true);
+});

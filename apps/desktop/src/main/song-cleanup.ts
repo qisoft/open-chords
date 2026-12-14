@@ -1,21 +1,24 @@
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
-import { lstat, open, readdir, rm, rmdir } from "node:fs/promises";
+import { lstat, open, rm, rmdir } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 
 import { readBoundedFile } from "./bounded-file.ts";
 import { syncDirectory } from "./filesystem-durability.ts";
 import { offlineMediaEntryId } from "./offline-media-cache.ts";
-import { ExportJournalSchema, type ProjectOwnedRecords } from "./project-library-records.ts";
+import type { ProjectOwnedRecords } from "./project-library-records.ts";
 import type { StoredProjectPayload } from "./project-payload.ts";
 
 export function songReferences(
+  stateRoot: string,
   revisions: readonly { payload: StoredProjectPayload }[],
   catalog: ReadonlyMap<string, ProjectOwnedRecords["sources"][number]["locators"]>,
 ) {
   const audio = new Set<string>(),
     videos = new Set<string>(),
     files = new Map<string, string>(),
+    owned = new Set<string>(),
+    allVideos = new Set<string>(),
     fingerprints = new Set<string>();
   for (const { payload } of revisions) {
     const range = payload.records.projectRange;
@@ -32,11 +35,28 @@ export function songReferences(
         "project_youtube_" + createHash("sha256").update(info.videoId).digest("hex").slice(0, 32)
         ? info.videoId
         : undefined;
-    if (legacyVideo) videos.add(legacyVideo);
+
     for (const source of payload.records.sources) {
-      if (source.identity.kind === "youtube") videos.add(source.identity.videoId);
-      else {
+      if (source.identity.kind === "youtube") {
+        allVideos.add(source.identity.videoId);
+        if (source.id === range.sourceId) videos.add(source.identity.videoId);
+      } else {
         fingerprints.add(source.identity.fingerprint);
+        if (source.id !== range.sourceId) continue;
+        if (legacyVideo) {
+          for (const locator of source.locators) {
+            if (
+              locator.kind !== "local_file" ||
+              !/^song-[a-zA-Z0-9]{6}$/.test(basename(dirname(locator.path))) ||
+              locator.path !==
+                join(stateRoot, "imported-songs", basename(dirname(locator.path)), "recording.wav")
+            )
+              continue;
+            owned.add(locator.path);
+            videos.add(legacyVideo);
+            allVideos.add(legacyVideo);
+          }
+        }
         // A project copy may have no locators of its own. The catalog retains
         // the managed WAV path until the last reference to the source disappears.
         for (const locator of [...source.locators, ...(catalog.get(source.id) ?? [])])
@@ -55,7 +75,7 @@ export function songReferences(
       }
     }
   }
-  return { audio, videos, files, fingerprints };
+  return { audio, videos, files, fingerprints, owned, allVideos };
 }
 
 async function managedFile(root: string, folders: string[], name: string, expectedHash?: string) {
@@ -111,6 +131,8 @@ export async function removeSongFiles(
   stateRoot: string,
   projectId: string,
   files: Map<string, string>,
+  owned: Set<string>,
+  shared: Set<string>,
 ) {
   for (const [path, fingerprint] of files) {
     const folder = basename(dirname(path));
@@ -119,43 +141,45 @@ export async function removeSongFiles(
       path !== join(stateRoot, "imported-songs", folder, "recording.wav")
     )
       continue;
-    await managedFile(stateRoot, ["imported-songs", folder], "recording.wav", fingerprint);
+    const parent = dirname(path);
+    const marker = join(parent, ".managed-recording");
+    try {
+      if (!(await lstat(dirname(parent))).isDirectory() || !(await lstat(parent)).isDirectory())
+        continue;
+      // Preserve evidence from the original import while copies still use it.
+      if (shared.has(fingerprint)) {
+        if (owned.has(path)) {
+          let handle;
+          try {
+            handle = await open(marker, "wx", 0o600);
+          } catch (error) {
+            if (!(error instanceof Error && "code" in error && error.code === "EEXIST"))
+              throw error;
+          }
+          if (handle) {
+            try {
+              await handle.writeFile(fingerprint);
+              await handle.sync();
+            } finally {
+              await handle.close();
+            }
+            await syncDirectory(parent);
+          }
+        }
+        continue;
+      }
+      if (!owned.has(path) && (await readBoundedFile(marker, 128)).toString() !== fingerprint)
+        continue;
+      await managedFile(stateRoot, ["imported-songs", folder], "recording.wav", fingerprint);
+      await managedFile(
+        stateRoot,
+        ["imported-songs", folder],
+        ".managed-recording",
+        "sha256:" + createHash("sha256").update(fingerprint).digest("hex"),
+      );
+    } catch (error) {
+      if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
+    }
   }
   await managedFile(stateRoot, ["song-analysis", projectId, "analysis-jobs"], "state.json");
-}
-
-export async function retireExportJournals(
-  stateRoot: string,
-  libraryRoot: string,
-  projectId: string,
-) {
-  const root = join(stateRoot, "export-pending");
-  try {
-    if (!(await lstat(root)).isDirectory()) throw new Error("Invalid export recovery directory");
-  } catch (error) {
-    if (error instanceof Error && "code" in error && error.code === "ENOENT") return;
-    throw error;
-  }
-  for (const name of await readdir(root)) {
-    if (!/^export_[a-f0-9]{32}\.json$/.test(name)) continue;
-    const path = join(root, name);
-    const bytes = await readBoundedFile(path, 64 * 1024);
-    let raw: unknown;
-    try {
-      raw = JSON.parse(bytes.toString("utf8"));
-    } catch {
-      continue;
-    }
-    const parsed = ExportJournalSchema.safeParse(raw);
-    if (!parsed.success) continue;
-    const journal = parsed.data;
-    if (
-      journal.projectId === projectId &&
-      journal.libraryRoot === libraryRoot &&
-      name === journal.receipt.id + ".json"
-    ) {
-      await rm(path);
-      await syncDirectory(root);
-    }
-  }
 }

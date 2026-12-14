@@ -66,7 +66,7 @@ import {
   validateStoredPayload,
   type StoredProjectPayload,
 } from "./project-payload.ts";
-import { retireExportJournals, songReferences, removeSongFiles } from "./song-cleanup.ts";
+import { songReferences, removeSongFiles } from "./song-cleanup.ts";
 import { windowsLocalVolumeCommand } from "./windows-local-volume-command.ts";
 import {
   writeYouTubeSources,
@@ -509,6 +509,16 @@ export class ProjectLibrary {
     if (!entry || entry.location === "trashed" || !entry.revision)
       throw new Error("Export Project is unavailable");
     return structuredClone(entry.revision.payload.records.exportReceipts);
+  }
+
+  exportOwnerIsGone(projectId: string, revisionId: string | undefined, createdAt: string) {
+    const entry = this.#entries.get(projectId);
+    if (!entry || entry.trashRecord?.deleteSongRevision) return true;
+    if (entry.status === "damaged") return false;
+    const first = entry.revisions[0];
+    return revisionId
+      ? !entry.revisions.some((r) => r.revision.projectRevisionId === revisionId)
+      : !!first && Date.parse(first.revision.createdAt) > Date.parse(createdAt);
   }
 
   async recordExportReceipt(projectId: string, input: unknown): Promise<void> {
@@ -1401,19 +1411,23 @@ export class ProjectLibrary {
       song.trashRecord.deleteSongRevision !== song.revision.revision.projectRevisionId
     )
       throw new Error("Invalid pending song deletion");
-    const { audio, videos, files } = songReferences(song.revisions, this.#locatorCatalog);
+    const shared = new Set<string>();
+    const { audio, videos, files, owned } = songReferences(
+      this.#stateRoot,
+      song.revisions,
+      this.#locatorCatalog,
+    );
     for (const [id, entry] of this.#entries) {
       if (id === projectId) continue;
       if (entry.status === "damaged") throw new Error("Cannot verify shared recordings");
-      const retained = songReferences(entry.revisions, this.#locatorCatalog);
+      const retained = songReferences(this.#stateRoot, entry.revisions, this.#locatorCatalog);
       for (const value of retained.audio) audio.delete(value);
-      for (const value of retained.videos) videos.delete(value);
-      for (const [path, fingerprint] of files)
-        if (retained.fingerprints.has(fingerprint)) files.delete(path);
+      for (const value of retained.allVideos) videos.delete(value);
+      for (const fingerprint of files.values())
+        if (retained.fingerprints.has(fingerprint)) shared.add(fingerprint);
     }
-    await retireExportJournals(this.#stateRoot, this.#activeRoot, projectId);
     for (const id of audio) await removeAudio(id);
-    await removeSongFiles(this.#stateRoot, projectId, files);
+    await removeSongFiles(this.#stateRoot, projectId, files, owned, shared);
     const catalog = this.#youtubeCatalog.filter(
       (source) => source.identity.kind !== "youtube" || !videos.has(source.identity.videoId),
     );

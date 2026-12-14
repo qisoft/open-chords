@@ -2,6 +2,7 @@ import { lstat } from "node:fs/promises";
 
 import { canonicalSerialize } from "@open-chords/domain";
 
+import { createAcquiredSnapshot } from "./acquired-snapshots.ts";
 import { readBoundedFile } from "./bounded-file.ts";
 import {
   OfflineMediaBlockedError,
@@ -60,6 +61,7 @@ type Options = {
     | "findLocalFileSourceByFingerprint"
     | "getSourceById"
     | "hasIndependentRecording"
+    | "hasAcquiredYouTubeRecording"
     | "listProjects"
     | "listYouTubeSources"
     | "migrateToCurrentSchema"
@@ -165,7 +167,7 @@ export class ProjectArchiveImports {
 
   // Source identity and immutable Snapshots belong to the Library. An archive may add an
   // unknown Source, which stays unavailable until relinked. A known Source is replaced by
-  // the Library's record, so an archive can neither redefine nor extend it.
+  // the Library's record. Historical acquisition IDs require independent evidence.
   async #adoptLibrarySources(document: ArchivedProject): Promise<ArchivedProject> {
     const { library } = this.#options;
     const youtubeSources = await library.listYouTubeSources();
@@ -190,7 +192,24 @@ export class ProjectArchiveImports {
       const byId = new Map(established.snapshots.map((snapshot) => [snapshot.id, snapshot]));
       const snapshots = source.snapshots.flatMap((snapshot) => {
         const retained = byId.get(snapshot.id);
-        if (!retained) return [];
+        if (!retained) {
+          // A fresh acquisition changes the snapshot ID even for identical PCM.
+          // Keep the historical identity for the archive's analysis bindings only.
+          if (
+            source.id === document.records.projectRange.sourceId &&
+            source.identity.kind === "youtube" &&
+            snapshot.provenance.kind === "youtube_acquisition" &&
+            !snapshot.metadataObservationIds.length &&
+            createAcquiredSnapshot(snapshot).id === snapshot.id &&
+            library.hasAcquiredYouTubeRecording(
+              source.id,
+              snapshot.canonicalAudioFingerprint,
+              snapshot.durationSamples,
+            )
+          )
+            return [snapshot];
+          return [];
+        }
         if (
           retained.byteFingerprint !== snapshot.byteFingerprint ||
           retained.byteSize !== snapshot.byteSize ||
