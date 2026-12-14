@@ -3023,7 +3023,7 @@ it("searches and selects lyrics through bounded IPC while Offline Mode denies lo
   expect(requests).toBe(2);
 });
 
-it.each([true, false])(
+it.each([true, false, "empty", "permanent"] as const)(
   "resumes a confirmed legacy song deletion after the durable Trash move (shared=%s)",
   async (shared) => {
     const stateRoot = await temporaryDirectory("oc-pending-deletion-");
@@ -3073,9 +3073,13 @@ it.each([true, false])(
     expect(existsSync(locator.path)).toBe(true);
     await expect(library.restoreTrashedProject(id)).rejects.toThrow("Restorable Project");
     const reopened = await openProjectLibrary({ stateRoot });
-    expect(existsSync(locator.path)).toBe(shared);
+    expect(existsSync(locator.path)).toBe(Boolean(shared));
     expect(await reopened.listYouTubeSources()).toHaveLength(shared ? 1 : 0);
-    if (shared) {
+    if (typeof shared === "string") {
+      await reopened.trashProject("project_copy");
+      if (shared === "empty") await reopened.emptyTrash({ olderThan: new Date("2100-01-01") });
+      else await reopened.permanentlyDeleteProject("project_copy", "project_copy");
+    } else if (shared) {
       const other = await reopened.readProject("project_copy");
       await reopened.deleteSong(
         "project_copy",

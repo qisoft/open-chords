@@ -120,6 +120,7 @@ const ProjectHeadSchema = z.strictObject({
 });
 const TrashRecordSchema = z.strictObject({
   deleteSongRevision: ProjectRevisionIdSchema.optional(),
+  deferredOnly: z.literal(true).optional(),
   format: z.literal("open-chords/library-trash-record"),
   projectId: StableIdSchema,
   schemaVersion: z.literal("1.0"),
@@ -1449,18 +1450,28 @@ export class ProjectLibrary {
     // Carry forward the primary owner's deletion intent until its last reference.
     const marker = (video: string) =>
       join(this.#activeRoot, ".delete-video-" + createHash("sha256").update(video).digest("hex"));
+    const audioMarker = (key: string) => join(this.#activeRoot, ".delete-audio-" + key);
+    if (song.trashRecord.deferredOnly) {
+      owned.clear();
+      videos.clear();
+      for (const key of audio) if (!(await pathEntryExists(audioMarker(key)))) audio.delete(key);
+    }
     for (const video of allVideos) if (await pathEntryExists(marker(video))) videos.add(video);
     for (const [id, entry] of this.#entries) {
       if (id === projectId) continue;
       if (entry.status === "damaged") throw new Error("Cannot verify shared recordings");
       const retained = songReferences(this.#stateRoot, entry.revisions, this.#locatorCatalog);
-      for (const value of retained.audio) audio.delete(value);
+      for (const value of retained.audio)
+        if (audio.delete(value)) await atomicWriteFile(audioMarker(value), value);
       for (const value of retained.allVideos)
         if (videos.delete(value)) await atomicWriteFile(marker(value), value);
       for (const fingerprint of files.values())
         if (retained.fingerprints.has(fingerprint)) shared.add(fingerprint);
     }
-    for (const id of audio) await removeAudio(id);
+    for (const id of audio) {
+      await removeAudio(id);
+      await rm(audioMarker(id), { force: true });
+    }
     await removeSongFiles(this.#stateRoot, projectId, files, owned, shared);
     const catalog = this.#youtubeCatalog.filter(
       (source) => source.identity.kind !== "youtube" || !videos.has(source.identity.videoId),
@@ -1554,9 +1565,33 @@ export class ProjectLibrary {
       this.#runReconciledLifecycleMutation(async () => {
         if (this.#entries.get(projectId)?.trashRecord?.deleteSongRevision)
           throw new Error("Song cleanup is pending");
-        await this.#permanentlyDeleteProject(projectId);
+        await this.#discardTrashEntry(projectId);
       }),
     );
+  }
+
+  async #discardTrashEntry(projectId: string) {
+    const entry = this.#entries.get(projectId);
+    if (
+      entry?.location !== "trashed" ||
+      !entry.trashRecord ||
+      !entry.revision ||
+      [...this.#entries.values()].some((other) => other.status === "damaged")
+    )
+      return this.#permanentlyDeleteProject(projectId);
+    // Ordinary Trash may release the last reference to previously deleted media.
+    // Commit the removal before acting on ownership markers, so it can be resumed.
+    const directory = this.#projectDirectory(projectId, "trashed");
+    await assertManagedDirectory(this.#activeRoot, directory);
+    const record = {
+      ...entry.trashRecord,
+      deleteSongRevision: entry.revision.revision.projectRevisionId,
+      deferredOnly: true as const,
+    };
+    await atomicWriteFile(join(directory, "TRASH.json"), canonicalSerialize(record));
+    entry.trashRecord = record;
+    const cache = await openOfflineMediaCache({ stateRoot: this.#stateRoot });
+    await this.#finishSongDeletion(projectId, (key) => cache.remove(key));
   }
 
   async #permanentlyDeleteProject(projectId: string) {
@@ -1596,12 +1631,7 @@ export class ProjectLibrary {
             const projectDirectory = this.#projectDirectory(projectId, "trashed");
             await assertManagedDirectory(this.#activeRoot, projectDirectory);
             await this.#faultInjector("before_empty_trash_remove");
-            await rm(projectDirectory, { recursive: true });
-            try {
-              await syncDirectory(join(this.#activeRoot, "trash"));
-            } catch (error) {
-              throw new ProjectLifecycleDurabilityError(error);
-            }
+            await this.#discardTrashEntry(projectId);
             deleted.push(projectId);
           }
         }

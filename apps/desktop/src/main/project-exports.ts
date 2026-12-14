@@ -474,6 +474,7 @@ export class ProjectExports {
     }
     for (const name of names) {
       const path = join(this.#journalRoot, name);
+      let retired = false;
       try {
         if (!/^export_[a-f0-9]{32}\.json$/.test(name))
           throw new Error("Invalid export recovery record");
@@ -487,7 +488,7 @@ export class ProjectExports {
           !isExportFormat(format)
         )
           throw new Error("Export recovery identity mismatch");
-        const retired = this.#options.library.exportOwnerIsGone(
+        retired = this.#options.library.exportOwnerIsGone(
           journal.projectId,
           journal.ownerRevision,
           journal.receipt.createdAt,
@@ -497,7 +498,7 @@ export class ProjectExports {
           continue;
         }
         const { maxBytes } = TARGETS[format];
-        const parent = await this.#validateTarget(journal.receipt.outputLocation, format);
+        const parent = await this.#validateTarget(journal.receipt.outputLocation, format, retired);
         const temporary = join(parent, `.${journal.receipt.id}.tmp`);
         if (!retired) {
           let targetMatches = false;
@@ -535,12 +536,14 @@ export class ProjectExports {
         await rm(path);
         await syncDirectory(this.#journalRoot);
       } catch {
-        this.#pendingRecovery++;
+        // Retry staging cleanup on startup if an external volume is offline.
+        // Deleted projects have no receipt to recover in the UI.
+        if (!retired) this.#pendingRecovery++;
       }
     }
   }
 
-  async #validateTarget(target: string, format: ExportFormat) {
+  async #validateTarget(target: string, format: ExportFormat, stagingOnly = false) {
     if (
       !isAbsolute(target) ||
       !target.toLowerCase().endsWith(TARGETS[format].extension) ||
@@ -565,6 +568,7 @@ export class ProjectExports {
       if (nested(await realpath(root), join(canonicalParent, basename(target))))
         throw new Error("Protected export target");
     }
+    if (stagingOnly) return parent;
     try {
       const stat = await lstat(target);
       if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1)
